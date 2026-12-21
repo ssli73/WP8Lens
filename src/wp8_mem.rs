@@ -35,6 +35,7 @@ pub struct VersionAddresses {
     pub current_year_addr: u32,
     pub abl_table: TableSpec,
     pub blood_table: TableSpec,
+    pub family_line_table: TableSpec,
     pub race_table: TableSpec,
     pub child_table: TableSpec,
     pub sire_table: TableSpec,
@@ -67,6 +68,11 @@ impl VersionAddresses {
                 ptr_addr: 0x00E2_2A4C + d_main,
                 rec_size: 0x18,
                 rec_count: 0xA7F8,
+            },
+            family_line_table: TableSpec {
+                ptr_addr: 0x00E2_2A60 + d_main,
+                rec_size: 0x2C,
+                rec_count: 0xC8,
             },
             race_table: TableSpec {
                 ptr_addr: 0x00E2_3568 + d_main,

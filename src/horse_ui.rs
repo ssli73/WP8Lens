@@ -1,7 +1,8 @@
 use crate::config::{AppConfig, save_horse_filters};
+use crate::wp8_breeding::{BreedingResult, simulate_for_horse};
 use crate::wp8_data::{
-    DominanceStats, HorseCategory, HorseRow, Wp8Snapshot, growth_power_zh, growth_type_zh,
-    read_wp8_snapshot, running_style_zh, sub_grade, temperament_zh, turf_label_zh,
+    DominanceStats, HorseCategory, HorseRow, Wp8Snapshot, area_label_zh, growth_power_zh,
+    growth_type_zh, read_wp8_snapshot, running_style_zh, sub_grade, temperament_zh, turf_label_zh,
     write_child_horse_lifespan, write_race_horse_status,
 };
 use crate::wp8_mem::GameVersion;
@@ -17,6 +18,15 @@ enum SortKey {
     SubTotal,
     Age,
     Lifespan,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BreedingSortKey {
+    Explosion,
+    Risk,
+    PartnerSp,
+    PartnerSt,
+    PartnerSub,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,6 +48,8 @@ pub struct HorseViewerUi {
     only_player: bool,
     only_current_char: bool,
     hide_retired: bool,
+    only_has_factor: bool,
+    only_special_tag: bool,
     search: String,
     sort_key: SortKey,
     sort_desc: bool,
@@ -58,6 +70,18 @@ pub struct HorseViewerUi {
     selected_summit_race_idx: usize,
     filter_race_gender: bool,
     filter_race_age: bool,
+
+    // 配種模擬（第一階段：一對多全場爆發力排行）
+    breeding_base: Option<HorseRow>,
+    breeding_results: Vec<BreedingResult>,
+    breeding_selected_partner: Option<u32>,
+    breeding_only_player: bool,
+    breeding_hide_retired: bool,
+    breeding_outbreed_only: bool,
+    breeding_low_risk_only: bool,
+    breeding_area_filter: Option<usize>,
+    breeding_search: String,
+    breeding_sort: BreedingSortKey,
 }
 
 impl Default for HorseViewerUi {
@@ -68,6 +92,8 @@ impl Default for HorseViewerUi {
             only_player: true,
             only_current_char: false,
             hide_retired: true,
+            only_has_factor: false,
+            only_special_tag: false,
             search: String::new(),
             sort_key: SortKey::Speed,
             sort_desc: true,
@@ -86,6 +112,16 @@ impl Default for HorseViewerUi {
             selected_summit_race_idx: 0,
             filter_race_gender: true,
             filter_race_age: true,
+            breeding_base: None,
+            breeding_results: Vec::new(),
+            breeding_selected_partner: None,
+            breeding_only_player: false,
+            breeding_hide_retired: true,
+            breeding_outbreed_only: false,
+            breeding_low_risk_only: false,
+            breeding_area_filter: None,
+            breeding_search: String::new(),
+            breeding_sort: BreedingSortKey::Explosion,
         }
     }
 }
@@ -116,10 +152,363 @@ impl HorseViewerUi {
                 );
                 self.snapshot = Some(snap);
                 self.dominance_cache = None;
+
+                // 若正處於配種模擬畫面，同步以新快照重算
+                if let Some(base) = self.breeding_base.clone() {
+                    self.open_breeding_sim(&base);
+                }
             }
             Err(e) => {
                 self.status = format!("讀取失敗：{}", e);
             }
+        }
+    }
+
+    fn open_breeding_sim(&mut self, base: &HorseRow) {
+        let Some(snap) = &self.snapshot else {
+            return;
+        };
+        let refreshed_base = match base.category {
+            HorseCategory::Sire => snap
+                .sire_horses
+                .iter()
+                .find(|x| x.id == base.id)
+                .cloned()
+                .unwrap_or_else(|| base.clone()),
+            HorseCategory::Dam => snap
+                .dam_horses
+                .iter()
+                .find(|x| x.id == base.id)
+                .cloned()
+                .unwrap_or_else(|| base.clone()),
+            _ => return,
+        };
+        let results = simulate_for_horse(snap, &refreshed_base);
+        self.breeding_selected_partner = results.first().map(|r| r.partner_id);
+        self.breeding_base = Some(refreshed_base);
+        self.breeding_results = results;
+    }
+
+    fn show_breeding_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(base) = self.breeding_base.clone() else {
+            return;
+        };
+        let partner_role = if base.category == HorseCategory::Dam {
+            "種公馬"
+        } else {
+            "繁殖母馬"
+        };
+
+        // 模擬標頭與返回按鈕
+        ui.horizontal_wrapped(|ui| {
+            let btn_back = egui::Button::new(
+                egui::RichText::new("← 返回馬匹清單")
+                    .color(egui::Color32::WHITE)
+                    .strong(),
+            )
+            .fill(egui::Color32::from_rgb(90, 90, 100));
+            if ui.add(btn_back).clicked() {
+                self.breeding_base = None;
+                self.breeding_results.clear();
+                self.breeding_selected_partner = None;
+                return;
+            }
+
+            let tag_str = if base.breeding_tag.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", base.breeding_tag)
+            };
+            let factor_str = if base.factors_text.is_empty() {
+                "無".to_string()
+            } else {
+                base.factors_text.clone()
+            };
+            ui.label(
+                egui::RichText::new(format!(
+                    "配種模擬對象：【{}】({} / SP:{} ST:{} / {} / 因子:{} / 毛色:{}{})",
+                    base.name,
+                    area_label_zh(base.area),
+                    base.abl.speed,
+                    base.abl.stamina,
+                    base.family_line_name,
+                    factor_str,
+                    base.abl.keiro_label_zh(),
+                    tag_str
+                ))
+                .size(14.0)
+                .color(egui::Color32::from_rgb(255, 225, 130))
+                .strong(),
+            );
+        });
+
+        // 對象篩選與排序列
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(
+                &mut self.breeding_only_player,
+                format!("只看自家{}", partner_role),
+            );
+            ui.checkbox(&mut self.breeding_hide_retired, "隱藏引退");
+            ui.checkbox(&mut self.breeding_outbreed_only, "僅限非近親(Out)");
+            ui.checkbox(&mut self.breeding_low_risk_only, "危險度≤2");
+
+            ui.separator();
+            ui.label("地區：");
+            ui.selectable_value(&mut self.breeding_area_filter, None, "全部");
+            ui.selectable_value(&mut self.breeding_area_filter, Some(0), "日本");
+            ui.selectable_value(&mut self.breeding_area_filter, Some(1), "美國");
+            ui.selectable_value(&mut self.breeding_area_filter, Some(2), "歐洲");
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label("搜尋對象：");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.breeding_search)
+                    .hint_text("對象馬名 / 系統名 / 理論關鍵字")
+                    .desired_width(200.0),
+            );
+            ui.separator();
+            ui.label("排序：");
+            egui::ComboBox::from_id_source("wp8_breeding_sort_combo")
+                .selected_text(match self.breeding_sort {
+                    BreedingSortKey::Explosion => "總爆發力",
+                    BreedingSortKey::Risk => "危險度(低優先)",
+                    BreedingSortKey::PartnerSp => "對象 SP",
+                    BreedingSortKey::PartnerSt => "對象 ST",
+                    BreedingSortKey::PartnerSub => "對象副參和",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut self.breeding_sort,
+                        BreedingSortKey::Explosion,
+                        "總爆發力",
+                    );
+                    ui.selectable_value(
+                        &mut self.breeding_sort,
+                        BreedingSortKey::Risk,
+                        "危險度(低優先)",
+                    );
+                    ui.selectable_value(
+                        &mut self.breeding_sort,
+                        BreedingSortKey::PartnerSp,
+                        "對象 SP",
+                    );
+                    ui.selectable_value(
+                        &mut self.breeding_sort,
+                        BreedingSortKey::PartnerSt,
+                        "對象 ST",
+                    );
+                    ui.selectable_value(
+                        &mut self.breeding_sort,
+                        BreedingSortKey::PartnerSub,
+                        "對象副參和",
+                    );
+                });
+        });
+
+        // 過濾與排序候選配對
+        let kw = self.breeding_search.trim().to_lowercase();
+        let mut filtered: Vec<&BreedingResult> = self
+            .breeding_results
+            .iter()
+            .filter(|r| {
+                if self.breeding_only_player && !r.partner_is_player {
+                    return false;
+                }
+                if self.breeding_hide_retired && r.partner_is_retired {
+                    return false;
+                }
+                if self.breeding_outbreed_only && !r.is_outbreed {
+                    return false;
+                }
+                if self.breeding_low_risk_only && r.risk > 2 {
+                    return false;
+                }
+                if let Some(a) = self.breeding_area_filter {
+                    if r.partner_area != a {
+                        return false;
+                    }
+                }
+                if !kw.is_empty()
+                    && !r.partner_name.to_lowercase().contains(&kw)
+                    && !r.partner_line_name.to_lowercase().contains(&kw)
+                    && !r.summary.to_lowercase().contains(&kw)
+                {
+                    return false;
+                }
+                true
+            })
+            .collect();
+
+        filtered.sort_by(|a, b| match self.breeding_sort {
+            BreedingSortKey::Explosion => b
+                .explosion
+                .cmp(&a.explosion)
+                .then_with(|| a.risk.cmp(&b.risk))
+                .then_with(|| b.partner_sp.cmp(&a.partner_sp)),
+            BreedingSortKey::Risk => a
+                .risk
+                .cmp(&b.risk)
+                .then_with(|| b.explosion.cmp(&a.explosion)),
+            BreedingSortKey::PartnerSp => b
+                .partner_sp
+                .cmp(&a.partner_sp)
+                .then_with(|| b.explosion.cmp(&a.explosion)),
+            BreedingSortKey::PartnerSt => b
+                .partner_st
+                .cmp(&a.partner_st)
+                .then_with(|| b.explosion.cmp(&a.explosion)),
+            BreedingSortKey::PartnerSub => b
+                .partner_sub_total
+                .cmp(&a.partner_sub_total)
+                .then_with(|| b.explosion.cmp(&a.explosion)),
+        });
+
+        ui.label(
+            egui::RichText::new(format!(
+                "共比對 {} 頭{}，符合條件 {} 筆（顯示前 150 名；爆發力未計入牧場設施 +0~3）",
+                self.breeding_results.len(),
+                partner_role,
+                filtered.len()
+            ))
+            .size(12.5)
+            .color(egui::Color32::from_rgb(150, 210, 255)),
+        );
+        ui.separator();
+
+        let mut selected_pair: Option<BreedingResult> = None;
+        egui::ScrollArea::both()
+            .id_source("wp8_breeding_table_scroll")
+            .max_height(300.0)
+            .show(ui, |ui| {
+                egui::Grid::new("wp8_breeding_grid")
+                    .striped(true)
+                    .spacing([10.0, 4.0])
+                    .show(ui, |ui| {
+                        for hdr in [
+                            "對象馬名",
+                            "區",
+                            "齡",
+                            "SP",
+                            "ST",
+                            "副和",
+                            "爆發力",
+                            "危險",
+                            "成立配合理論摘要",
+                        ] {
+                            ui.label(egui::RichText::new(hdr).strong());
+                        }
+                        ui.end_row();
+
+                        for &r in filtered.iter().take(150) {
+                            let is_sel = self.breeding_selected_partner == Some(r.partner_id);
+                            if is_sel {
+                                selected_pair = Some(r.clone());
+                            }
+                            if ui.selectable_label(is_sel, &r.partner_name).clicked() {
+                                self.breeding_selected_partner = Some(r.partner_id);
+                                selected_pair = Some(r.clone());
+                            }
+                            ui.label(area_label_zh(r.partner_area));
+                            ui.label(format!("{}", r.partner_age));
+                            ui.label(format!("{}", r.partner_sp));
+                            ui.label(format!("{}", r.partner_st));
+                            ui.label(format!("{}", r.partner_sub_total));
+
+                            let exp_color = if r.explosion >= 30 {
+                                egui::Color32::from_rgb(255, 115, 115)
+                            } else if r.explosion >= 20 {
+                                egui::Color32::from_rgb(90, 235, 130)
+                            } else if r.explosion >= 12 {
+                                egui::Color32::from_rgb(255, 215, 95)
+                            } else {
+                                egui::Color32::LIGHT_GRAY
+                            };
+                            ui.colored_label(
+                                exp_color,
+                                egui::RichText::new(format!("{}", r.explosion)).strong(),
+                            );
+
+                            let risk_color = if r.risk == 0 {
+                                egui::Color32::from_rgb(100, 225, 140)
+                            } else if r.risk <= 2 {
+                                egui::Color32::from_rgb(255, 215, 95)
+                            } else {
+                                egui::Color32::from_rgb(255, 110, 110)
+                            };
+                            ui.colored_label(risk_color, format!("{}", r.risk));
+                            ui.label(&r.summary);
+                            ui.end_row();
+                        }
+                    });
+            });
+
+        // 底部：選中配對的逐項計分明細
+        if let Some(pair) = selected_pair {
+            ui.separator();
+            let tag_note = if pair.partner_breeding_tag.is_empty() {
+                String::new()
+            } else {
+                format!(" ｜ 資格：{}", pair.partner_breeding_tag)
+            };
+            ui.label(
+                egui::RichText::new(format!(
+                    "配對明細：【{} × {}】總爆發力 {} ｜ 危險度 {} ｜ 對象系統：{} ｜ 毛色：{}{}",
+                    base.name,
+                    pair.partner_name,
+                    pair.explosion,
+                    pair.risk,
+                    pair.partner_line_name,
+                    pair.partner_keiro,
+                    tag_note
+                ))
+                .size(13.5)
+                .color(egui::Color32::from_rgb(255, 230, 140))
+                .strong(),
+            );
+
+            if !pair.inbreeds.is_empty() {
+                ui.colored_label(
+                    egui::Color32::from_rgb(255, 140, 115),
+                    format!("近親祖先：{}", pair.inbreeds.join("、")),
+                );
+            }
+
+            egui::ScrollArea::vertical()
+                .id_source("wp8_breeding_detail_scroll")
+                .max_height(125.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("wp8_breeding_detail_grid")
+                        .striped(true)
+                        .spacing([12.0, 2.0])
+                        .show(ui, |ui| {
+                            for it in &pair.items {
+                                ui.label(egui::RichText::new(&it.name).strong());
+                                if it.points > 0 {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(90, 235, 130),
+                                        format!("爆發 +{}", it.points),
+                                    );
+                                } else {
+                                    ui.label("-");
+                                }
+                                if it.risk > 0 {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(255, 120, 120),
+                                        format!("危險 +{}", it.risk),
+                                    );
+                                } else {
+                                    ui.label("");
+                                }
+                                ui.label(
+                                    egui::RichText::new(&it.detail)
+                                        .size(12.5)
+                                        .color(egui::Color32::GRAY),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                });
         }
     }
 
@@ -131,7 +520,7 @@ impl HorseViewerUi {
         default_pos: egui::Pos2,
     ) -> Option<egui::Rect> {
         let mut win_open = true;
-                let resp = egui::Window::new(
+        let resp = egui::Window::new(
             egui::RichText::new(concat!(
                 "WP8 2018 看馬器 (Alt+H 重讀 / Alt+T 翻譯) Ver. ",
                 env!("CARGO_PKG_VERSION")
@@ -145,7 +534,7 @@ impl HorseViewerUi {
         .resizable(true)
         .movable(!locked)
         .default_pos(default_pos)
-        .default_size(egui::vec2(960.0, 620.0))
+        .default_size(egui::vec2(980.0, 640.0))
         .min_width(720.0)
         .show(ctx, |ui| {
             // 第一排：版本選擇、讀取按鈕、馬匹分頁、重要比賽選項與翻譯助手開關
@@ -169,13 +558,26 @@ impl HorseViewerUi {
                 }
 
                 ui.separator();
-                ui.selectable_value(&mut self.category, HorseCategory::Race, "現役馬");
-                ui.selectable_value(&mut self.category, HorseCategory::Child, "幼駒");
-                ui.selectable_value(&mut self.category, HorseCategory::Sire, "種公馬");
-                ui.selectable_value(&mut self.category, HorseCategory::Dam, "繁殖母馬");
+                let mut tab_clicked = false;
+                tab_clicked |= ui
+                    .selectable_value(&mut self.category, HorseCategory::Race, "現役馬")
+                    .clicked();
+                tab_clicked |= ui
+                    .selectable_value(&mut self.category, HorseCategory::Child, "幼駒")
+                    .clicked();
+                tab_clicked |= ui
+                    .selectable_value(&mut self.category, HorseCategory::Sire, "種公馬")
+                    .clicked();
+                tab_clicked |= ui
+                    .selectable_value(&mut self.category, HorseCategory::Dam, "繁殖母馬")
+                    .clicked();
+                if tab_clicked {
+                    self.breeding_base = None;
+                }
 
                 ui.separator();
-                let series_active = self.race_filter_mode == RaceFilterMode::Series;
+                let series_active =
+                    self.breeding_base.is_none() && self.race_filter_mode == RaceFilterMode::Series;
                 let btn_series = egui::Button::new(
                     egui::RichText::new("3冠・シリーズ一覧")
                         .color(egui::Color32::WHITE)
@@ -191,6 +593,7 @@ impl HorseViewerUi {
                     .on_hover_text("依 3冠與各系列賽道篩選符合距離適性(±200m)與場地的馬匹")
                     .clicked()
                 {
+                    self.breeding_base = None;
                     self.race_filter_mode = if series_active {
                         RaceFilterMode::None
                     } else {
@@ -198,7 +601,8 @@ impl HorseViewerUi {
                     };
                 }
 
-                let summit_active = self.race_filter_mode == RaceFilterMode::Summit;
+                let summit_active =
+                    self.breeding_base.is_none() && self.race_filter_mode == RaceFilterMode::Summit;
                 let btn_summit = egui::Button::new(
                     egui::RichText::new("世界頂上決戦")
                         .color(egui::Color32::WHITE)
@@ -214,6 +618,7 @@ impl HorseViewerUi {
                     .on_hover_text("依世界頂上決戦（欧州／米国）各戰篩選符合距離適性(±200m)與場地的馬匹")
                     .clicked()
                 {
+                    self.breeding_base = None;
                     self.race_filter_mode = if summit_active {
                         RaceFilterMode::None
                     } else {
@@ -239,6 +644,13 @@ impl HorseViewerUi {
                 });
             });
 
+            // 若已進入「配種模擬」檢視，直接顯示配種排行榜面板
+            if self.breeding_base.is_some() {
+                ui.separator();
+                self.show_breeding_panel(ui);
+                return;
+            }
+
             // 第二排：篩選與搜尋
             ui.horizontal_wrapped(|ui| {
                 let mut filter_changed = false;
@@ -255,11 +667,17 @@ impl HorseViewerUi {
                     );
                 }
 
+                // 方案 1：配種胚子快篩（能力因子／稻妻疾風資格）
+                if matches!(self.category, HorseCategory::Sire | HorseCategory::Dam) {
+                    ui.checkbox(&mut self.only_has_factor, "有因子");
+                }
+                ui.checkbox(&mut self.only_special_tag, "稻妻/疾風");
+
                 ui.separator();
                 ui.label("搜尋：");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.search)
-                        .hint_text("馬名 / 父名 / 母名")
+                        .hint_text("馬名 / 父名 / 母名 / 系統")
                         .desired_width(150.0),
                 );
                 ui.separator();
@@ -297,7 +715,6 @@ impl HorseViewerUi {
                     egui::Frame::group(ui.style())
                         .fill(egui::Color32::from_rgba_unmultiplied(45, 38, 22, 160))
                         .show(ui, |ui| {
-                            // 地區 / 類別列
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(
                                     egui::RichText::new("3冠・シリーズ一覧：")
@@ -318,7 +735,7 @@ impl HorseViewerUi {
                                         }
                                     }
                                 }
-                                                                ui.separator();
+                                ui.separator();
                                 ui.checkbox(&mut self.filter_race_gender, "套用性別限定");
                                 ui.checkbox(&mut self.filter_race_age, "套用年齡限定")
                                     .on_hover_text("僅套用於現役馬（2歲／3歲／3歲以上）；幼駒與種馬分頁不受限制");
@@ -327,7 +744,6 @@ impl HorseViewerUi {
                                 }
                             });
 
-                            // 所屬系列按鈕列
                             ui.horizontal_wrapped(|ui| {
                                 for (idx, s) in SERIES_LIST.iter().enumerate() {
                                     if s.group != self.series_group {
@@ -344,7 +760,6 @@ impl HorseViewerUi {
                                 }
                             });
 
-                            // 該系列內的全賽道／單場賽道選擇列
                             if let Some(series) = SERIES_LIST.get(self.selected_series_idx) {
                                 ui.horizontal_wrapped(|ui| {
                                     let all_lbl = format!("全賽道通吃 ({})", series.summary_text());
@@ -358,22 +773,22 @@ impl HorseViewerUi {
                                         self.selected_series_race_idx = None;
                                     }
                                     for (r_idx, r) in series.races.iter().enumerate() {
-                                                                                let lbl = format!(
+                                        let lbl = format!(
                                             "{} ({}{}・{})",
                                             r.name,
                                             r.surface.label(),
                                             r.dist_label(),
                                             r.age.label()
                                         );
-
                                         if ui
                                             .selectable_label(
                                                 self.selected_series_race_idx == Some(r_idx),
                                                 lbl,
                                             )
                                             .on_hover_text(format!(
-                                                "舉辦：{}｜{}",
+                                                "舉辦：{}｜{}｜{}",
                                                 r.week,
+                                                r.age.label(),
                                                 r.gender.label()
                                             ))
                                             .clicked()
@@ -415,14 +830,13 @@ impl HorseViewerUi {
                                     self.summit_region = SummitRegion::Usa;
                                     self.selected_summit_race_idx = 0;
                                 }
-                                                                ui.separator();
+                                ui.separator();
                                 ui.checkbox(&mut self.filter_race_gender, "套用性別限定");
                                 ui.checkbox(&mut self.filter_race_age, "套用年齡限定")
                                     .on_hover_text("僅套用於現役馬（2歲／3歲／3歲以上）；幼駒與種馬分頁不受限制");
                                 if ui.button("關閉篩選").clicked() {
                                     self.race_filter_mode = RaceFilterMode::None;
                                 }
-
                             });
 
                             let summit_races = match self.summit_region {
@@ -431,19 +845,19 @@ impl HorseViewerUi {
                             };
                             ui.horizontal_wrapped(|ui| {
                                 for (r_idx, r) in summit_races.iter().enumerate() {
-                                                                            let lbl = format!(
-                                            "{} ({}{}・{})",
-                                            r.name,
-                                            r.surface.label(),
-                                            r.dist_label(),
-                                            r.age.label()
-                                        );
-
+                                    let lbl = format!(
+                                        "{} ({}{}・{})",
+                                        r.name,
+                                        r.surface.label(),
+                                        r.dist_label(),
+                                        r.age.label()
+                                    );
                                     if ui
                                         .selectable_label(self.selected_summit_race_idx == r_idx, lbl)
                                         .on_hover_text(format!(
-                                            "舉辦：{}｜{}",
+                                            "舉辦：{}｜{}｜{}",
                                             r.week,
+                                            r.age.label(),
                                             r.gender.label()
                                         ))
                                         .clicked()
@@ -479,15 +893,24 @@ impl HorseViewerUi {
                     if self.hide_retired && h.is_retired {
                         continue;
                     }
+                    if self.only_has_factor
+                        && matches!(self.category, HorseCategory::Sire | HorseCategory::Dam)
+                        && h.factors_text.is_empty()
+                    {
+                        continue;
+                    }
+                    if self.only_special_tag && h.breeding_tag.is_empty() {
+                        continue;
+                    }
                     if !kw.is_empty()
                         && !h.name.to_lowercase().contains(&kw)
                         && !h.father_name.to_lowercase().contains(&kw)
                         && !h.mother_name.to_lowercase().contains(&kw)
+                        && !h.family_line_name.to_lowercase().contains(&kw)
                     {
                         continue;
                     }
 
-                                        // 套用 3冠・シリーズ一覧 / 世界頂上決戦 適性篩選（距離適性 ±200m + 場地 + 性別 + 年齡）
                     match self.race_filter_mode {
                         RaceFilterMode::Series => {
                             if let Some(series) = SERIES_LIST.get(self.selected_series_idx) {
@@ -536,7 +959,7 @@ impl HorseViewerUi {
                 if self.sort_desc { ord.reverse() } else { ord }
             });
 
-            // 狀態列（啟用賽道篩選時同步顯示符合頭數與判定規則）
+            // 狀態列
             let status_line = match self.race_filter_mode {
                 RaceFilterMode::None => self.status.clone(),
                 RaceFilterMode::Series => {
@@ -674,7 +1097,7 @@ impl HorseViewerUi {
 
             drop(rows);
 
-            // 底部選中馬匹詳細列、種公馬支配率與快捷修改按鈕
+            // 底部選中馬匹詳細列、配種基因標籤、配種模擬按鈕、種公馬支配率與快捷修改
             if let Some(h) = selected_detail {
                 ui.separator();
                 let traits = h.abl.tokusei_list_zh();
@@ -691,6 +1114,60 @@ impl HorseViewerUi {
                     .size(14.0)
                     .color(egui::Color32::from_rgb(255, 230, 140)),
                 );
+
+                // 方案 1：配種基因標籤列＋方案 2「配種模擬」入口按鈕
+                ui.horizontal_wrapped(|ui| {
+                    let line_txt = if h.family_line_name.is_empty() {
+                        "系統：未知".to_string()
+                    } else if h.parent_line_name.is_empty()
+                        || h.family_line_name.starts_with(&h.parent_line_name)
+                    {
+                        format!("系統：{}", h.family_line_name)
+                    } else {
+                        format!("系統：{}（親：{}）", h.family_line_name, h.parent_line_name)
+                    };
+                    let factor_txt = if h.factors_text.is_empty() {
+                        "無".to_string()
+                    } else {
+                        h.factors_text.clone()
+                    };
+                    let tag_txt = if h.breeding_tag.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ｜ 特殊資格：{}", h.breeding_tag)
+                    };
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} ｜ 因子：{} ｜ 毛色：{}（白徴#{}）{}",
+                            line_txt,
+                            factor_txt,
+                            h.abl.keiro_label_zh(),
+                            h.abl.ryuusei,
+                            tag_txt
+                        ))
+                        .size(13.0)
+                        .color(egui::Color32::from_rgb(175, 225, 255)),
+                    );
+
+                    if matches!(h.category, HorseCategory::Sire | HorseCategory::Dam) {
+                        ui.separator();
+                        let sim_btn_lbl = if h.category == HorseCategory::Dam {
+                            "配種模擬（全場種公馬排行）"
+                        } else {
+                            "配種模擬（全場繁殖母馬排行）"
+                        };
+                        let btn_sim = egui::Button::new(
+                            egui::RichText::new(sim_btn_lbl)
+                                .color(egui::Color32::WHITE)
+                                .strong(),
+                        )
+                        .fill(egui::Color32::from_rgb(35, 130, 75));
+                        if ui.add(btn_sim).clicked() {
+                            self.open_breeding_sim(&h);
+                            return;
+                        }
+                    }
+                });
 
                 // 種公馬：即時血統支配率與往上一代追溯
                 if h.category == HorseCategory::Sire {

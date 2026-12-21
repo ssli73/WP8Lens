@@ -5,6 +5,7 @@ mod config;
 mod gemini;
 mod horse_ui;
 mod ui;
+mod wp8_breeding;
 mod wp8_data;
 mod wp8_mem;
 mod wp8_races;

@@ -1,0 +1,725 @@
+use crate::wp8_data::{
+    HorseCategory, HorseRow, NULL_BLOOD_NUM, NULL_FAMILY_LINE_NUM, Wp8Snapshot, format_factors_zh,
+};
+use std::collections::HashSet;
+
+#[derive(Clone)]
+pub struct BreedingItem {
+    pub name: String,
+    pub points: i32,
+    pub risk: i32,
+    pub detail: String,
+}
+
+#[derive(Clone)]
+pub struct BreedingResult {
+    pub partner_id: u32,
+    pub partner_name: String,
+    pub partner_age: u32,
+    pub partner_sp: u32,
+    pub partner_st: u32,
+    pub partner_sub_total: u32,
+    pub partner_area: usize,
+    pub partner_is_player: bool,
+    pub partner_is_retired: bool,
+    pub partner_line_name: String,
+    pub partner_keiro: &'static str,
+    pub partner_breeding_tag: &'static str,
+    pub explosion: i32,
+    pub risk: i32,
+    pub is_outbreed: bool,
+    pub summary: String,
+    pub items: Vec<BreedingItem>,
+    pub inbreeds: Vec<String>,
+}
+
+// 4 代血統二元樹（1-indexed：2=父, 3=母, 2*i=該馬之父, 2*i+1=該馬之母）
+const SIRE_INDICES: [usize; 15] = [2, 4, 5, 8, 9, 10, 11, 16, 17, 18, 19, 20, 21, 22, 23];
+const DAM_INDICES: [usize; 15] = [3, 6, 7, 12, 13, 14, 15, 24, 25, 26, 27, 28, 29, 30, 31];
+const SIRE_MALE_INDICES: [usize; 8] = [2, 4, 8, 10, 16, 18, 20, 22];
+const DAM_MALE_INDICES: [usize; 7] = [6, 12, 14, 24, 26, 28, 30];
+
+#[derive(Clone, Copy)]
+struct PedNode {
+    blood_num: u32,
+    sub_line: u32,
+    parent_line: u32,
+    attr: u32,
+    factor_left: u32,
+    factor_right: u32,
+}
+
+impl Default for PedNode {
+    fn default() -> Self {
+        Self {
+            blood_num: NULL_BLOOD_NUM,
+            sub_line: NULL_FAMILY_LINE_NUM,
+            parent_line: NULL_FAMILY_LINE_NUM,
+            attr: 0,
+            factor_left: 9,
+            factor_right: 9,
+        }
+    }
+}
+
+impl PedNode {
+    fn factor_count(self) -> u32 {
+        u32::from(self.factor_left < 9) + u32::from(self.factor_right < 9)
+    }
+
+    fn has_any_factor(self) -> bool {
+        self.factor_left < 9 || self.factor_right < 9
+    }
+}
+
+fn build_pedigree(snap: &Wp8Snapshot, sire_blood: u32, dam_blood: u32) -> [PedNode; 32] {
+    let mut tree = [PedNode::default(); 32];
+
+    let fill_node = |bn: u32| -> PedNode {
+        let Some(b) = snap.blood_entry(bn) else {
+            return PedNode::default();
+        };
+        let (parent_line, attr) = snap
+            .family_line(b.family_line_num)
+            .map(|l| (l.root_parent_num, l.attr))
+            .unwrap_or((NULL_FAMILY_LINE_NUM, 0));
+        PedNode {
+            blood_num: bn,
+            sub_line: b.family_line_num,
+            parent_line,
+            attr,
+            factor_left: b.factor_left,
+            factor_right: b.factor_right,
+        }
+    };
+
+    tree[2] = fill_node(sire_blood);
+    tree[3] = fill_node(dam_blood);
+
+    for i in 2..=15 {
+        let bn = tree[i].blood_num;
+        if let Some(b) = snap.blood_entry(bn) {
+            tree[i * 2] = fill_node(b.father_num);
+            tree[i * 2 + 1] = fill_node(b.mother_num);
+        }
+    }
+    tree
+}
+
+fn mark_subtree(covered: &mut [bool; 32], idx: usize) {
+    if idx < 32 {
+        covered[idx] = true;
+        mark_subtree(covered, idx * 2);
+        mark_subtree(covered, idx * 2 + 1);
+    }
+}
+
+fn inbreed_risk(g1: u32, g2: u32) -> i32 {
+    match (g1.min(g2), g1.max(g2)) {
+        (1, _) => 10,
+        (2, 2) => 8,
+        (2, 3) => 6,
+        (2, 4) => 4,
+        (3, 3) => 4,
+        (3, 4) => 2, // 奇跡的血量 (18.75%)
+        (4, 4) => 1,
+        _ => 1,
+    }
+}
+
+fn evaluate_pair(
+    snap: &Wp8Snapshot,
+    sire: &HorseRow,
+    dam: &HorseRow,
+) -> Option<(i32, i32, bool, Vec<BreedingItem>, Vec<String>)> {
+    let sire_blood = sire.blood_num?;
+    let dam_blood = dam.blood_num?;
+    let tree = build_pedigree(snap, sire_blood, dam_blood);
+
+    let mut items: Vec<BreedingItem> = Vec::new();
+    let mut inbreeds: Vec<String> = Vec::new();
+    let area = dam.area;
+
+    // ------------------------------------------------------------------------
+    // 1. 近親交配（インブリード）與風險計算
+    // ------------------------------------------------------------------------
+    let mut s_cov = [false; 32];
+    let mut d_cov = [false; 32];
+    let mut total_inbreed_risk = 0i32;
+    let mut has_miracle_blood = false;
+
+    for &si in &SIRE_INDICES {
+        let bn = tree[si].blood_num;
+        if s_cov[si] || bn == NULL_BLOOD_NUM {
+            continue;
+        }
+        let mut matched_gens = Vec::new();
+        for &di in &DAM_INDICES {
+            if d_cov[di] || tree[di].blood_num != bn {
+                continue;
+            }
+            let g1 = si.ilog2();
+            let g2 = di.ilog2();
+            total_inbreed_risk += inbreed_risk(g1, g2);
+            if (g1 == 3 && g2 == 4) || (g1 == 4 && g2 == 3) {
+                has_miracle_blood = true;
+            }
+            matched_gens.push((g1, g2));
+            mark_subtree(&mut d_cov, di);
+        }
+        if !matched_gens.is_empty() {
+            mark_subtree(&mut s_cov, si);
+            let horse_name = snap
+                .resolve_blood_name(bn)
+                .unwrap_or_else(|| format!("#{}", bn));
+            let f_txt = format_factors_zh(tree[si].factor_left, tree[si].factor_right);
+            let gen_str = matched_gens
+                .iter()
+                .map(|(a, b)| format!("{}×{}", a, b))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if f_txt.is_empty() {
+                inbreeds.push(format!("{} ({})", horse_name, gen_str));
+            } else {
+                inbreeds.push(format!("{} ({}・{})", horse_name, gen_str, f_txt));
+            }
+        }
+    }
+
+    let is_outbreed = inbreeds.is_empty();
+    if !is_outbreed {
+        items.push(BreedingItem {
+            name: if has_miracle_blood && inbreeds.len() == 1 {
+                "近親交配(奇跡血量)".to_string()
+            } else {
+                "近親交配".to_string()
+            },
+            points: 0,
+            risk: total_inbreed_risk,
+            detail: format!("{}（活力源化因子減半）", inbreeds.join("、")),
+        });
+    }
+
+    // ------------------------------------------------------------------------
+    // 2. 血脈活性化配合（3 代前 8 格親系統種類：6->+4, 7->+6, 8->+8）
+    // ------------------------------------------------------------------------
+    let mut gen3_parents = HashSet::new();
+    for idx in 8..=15 {
+        let p = tree[idx].parent_line;
+        if p < NULL_FAMILY_LINE_NUM {
+            gen3_parents.insert(p);
+        }
+    }
+    let gen3_parent_cnt = gen3_parents.len();
+    if gen3_parent_cnt >= 6 {
+        let pts = match gen3_parent_cnt {
+            8 => 8,
+            7 => 6,
+            _ => 4,
+        };
+        items.push(BreedingItem {
+            name: format!("血脈活性化({}本)", gen3_parent_cnt),
+            points: pts,
+            risk: 0,
+            detail: format!("3代前8頭含 {} 種親系統", gen3_parent_cnt),
+        });
+    }
+
+    // ------------------------------------------------------------------------
+    // 3. 活力源化大種牡馬因子 / 名種牡馬因子（雙方皆有>=1，每頭+1，近親折半）
+    // ------------------------------------------------------------------------
+    let great_s = SIRE_MALE_INDICES
+        .iter()
+        .filter(|&&i| snap.is_great_sire(tree[i].blood_num))
+        .count() as i32;
+    let great_d = DAM_MALE_INDICES
+        .iter()
+        .filter(|&&i| snap.is_great_sire(tree[i].blood_num))
+        .count() as i32;
+    if great_s > 0 && great_d > 0 {
+        let raw = great_s + great_d;
+        let pts = if is_outbreed { raw } else { raw / 2 };
+        items.push(BreedingItem {
+            name: "活力源化大種牡馬".to_string(),
+            points: pts,
+            risk: 0,
+            detail: format!("父系{}＋母系{}頭（共{}）", great_s, great_d, raw),
+        });
+    }
+
+    let famous_s = SIRE_MALE_INDICES
+        .iter()
+        .filter(|&&i| snap.is_famous_sire(tree[i].blood_num))
+        .count() as i32;
+    let famous_d = DAM_MALE_INDICES
+        .iter()
+        .filter(|&&i| snap.is_famous_sire(tree[i].blood_num))
+        .count() as i32;
+    if famous_s > 0 && famous_d > 0 {
+        let raw = famous_s + famous_d;
+        let pts = if is_outbreed { raw } else { raw / 2 };
+        items.push(BreedingItem {
+            name: "活力源化名種牡馬".to_string(),
+            points: pts,
+            risk: 0,
+            detail: format!("父系{}＋母系{}頭（共{}）", famous_s, famous_d, raw),
+        });
+    }
+
+    // ------------------------------------------------------------------------
+    // 4. 母父◎ / 母父○（母父為大／名種牡馬，2 因子=+4、1 因子=+2）
+    // ------------------------------------------------------------------------
+    let bms = tree[6];
+    let bms_is_founder = snap.is_great_sire(bms.blood_num) || snap.is_famous_sire(bms.blood_num);
+    if bms_is_founder {
+        match bms.factor_count() {
+            2 => items.push(BreedingItem {
+                name: "母父◎".to_string(),
+                points: 4,
+                risk: 0,
+                detail: "母父已確立系統且具 2 項能力因子".to_string(),
+            }),
+            1 => items.push(BreedingItem {
+                name: "母父○".to_string(),
+                points: 2,
+                risk: 0,
+                detail: "母父已確立系統且具 1 項能力因子".to_string(),
+            }),
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 5. ニックス（相性配合：父子系統 vs 母父 / 母母父 / 母母母父 / 母母母母父）
+    // ------------------------------------------------------------------------
+    let s_line = tree[2].sub_line;
+    let dddds_line = snap
+        .blood_entry(tree[31].blood_num)
+        .and_then(|b| snap.blood_entry(b.father_num))
+        .map(|b| b.family_line_num)
+        .unwrap_or(NULL_FAMILY_LINE_NUM);
+
+    let n1 = snap.has_nicks(s_line, tree[6].sub_line); // DS
+    let n2 = snap.has_nicks(s_line, tree[14].sub_line); // DDS
+    let n3 = snap.has_nicks(s_line, tree[30].sub_line); // DDDS
+    let n4 = snap.has_nicks(s_line, dddds_line); // DDDDS
+
+    if n1 && n2 && n3 && n4 {
+        items.push(BreedingItem {
+            name: "四重相性(フォース)".to_string(),
+            points: 8,
+            risk: 0,
+            detail: "母父～母母母母父 4 代連貫相性".to_string(),
+        });
+    } else if n1 && n2 && n3 {
+        items.push(BreedingItem {
+            name: "三重相性(トリプル)".to_string(),
+            points: 6,
+            risk: 0,
+            detail: "母父～母母母父 3 代連貫相性".to_string(),
+        });
+    } else if n1 && n2 {
+        items.push(BreedingItem {
+            name: "雙重相性(ダブル)".to_string(),
+            points: 4,
+            risk: 0,
+            detail: "母父＋母母父 2 代連貫相性".to_string(),
+        });
+        if n4 {
+            items.push(BreedingItem {
+                name: "4次相性".to_string(),
+                points: 1,
+                risk: 0,
+                detail: "父與母母母母父相性成立".to_string(),
+            });
+        }
+    } else if n1 {
+        items.push(BreedingItem {
+            name: "單一相性(シングル)".to_string(),
+            points: 2,
+            risk: 0,
+            detail: "父與母父相性成立".to_string(),
+        });
+        if n3 {
+            items.push(BreedingItem {
+                name: "3次相性".to_string(),
+                points: 1,
+                risk: 0,
+                detail: "父與母母母父相性成立".to_string(),
+            });
+        }
+        if n4 {
+            items.push(BreedingItem {
+                name: "4次相性".to_string(),
+                points: 1,
+                risk: 0,
+                detail: "父與母母母母父相性成立".to_string(),
+            });
+        }
+    } else {
+        if n2 {
+            items.push(BreedingItem {
+                name: "2次相性".to_string(),
+                points: 1,
+                risk: 0,
+                detail: "父與母母父相性成立".to_string(),
+            });
+        }
+        if n3 {
+            items.push(BreedingItem {
+                name: "3次相性".to_string(),
+                points: 1,
+                risk: 0,
+                detail: "父與母母母父相性成立".to_string(),
+            });
+        }
+        if n4 {
+            items.push(BreedingItem {
+                name: "4次相性".to_string(),
+                points: 1,
+                risk: 0,
+                detail: "父與母母母母父相性成立".to_string(),
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 6. ラインブリード（同親系統／同子系統爆發配合）
+    // ------------------------------------------------------------------------
+    let s_parent = tree[2].parent_line;
+    let d_parent = tree[3].parent_line;
+    if s_parent < NULL_FAMILY_LINE_NUM && s_parent == d_parent {
+        let is_sp = tree[2].attr == 1;
+        let gen2_same = [4, 5, 6, 7]
+            .iter()
+            .filter(|&&i| tree[i].parent_line == s_parent)
+            .count();
+        let reduced = i32::from(gen3_parent_cnt >= 5);
+
+        if gen2_same == 4 {
+            items.push(BreedingItem {
+                name: if is_sp {
+                    "親系統4本爆發SP型".to_string()
+                } else {
+                    "親系統4本爆發型".to_string()
+                },
+                points: if is_sp { 13 } else { 11 },
+                risk: (4 - reduced).max(1),
+                detail: "2代前4頭皆為同一親系統".to_string(),
+            });
+        } else if gen2_same == 3 {
+            items.push(BreedingItem {
+                name: if is_sp {
+                    "親系統3本爆發SP型".to_string()
+                } else {
+                    "親系統3本爆發型".to_string()
+                },
+                points: if is_sp { 9 } else { 7 },
+                risk: (3 - reduced).max(1),
+                detail: "2代前3頭為同一親系統".to_string(),
+            });
+        } else if tree[2].sub_line < NULL_FAMILY_LINE_NUM && tree[2].sub_line == tree[3].sub_line {
+            items.push(BreedingItem {
+                name: if is_sp {
+                    "子系統LB(SP型)".to_string()
+                } else {
+                    "子系統LB".to_string()
+                },
+                points: if is_sp { 5 } else { 3 },
+                risk: (2 - reduced).max(0),
+                detail: "父母同屬一個子系統".to_string(),
+            });
+        } else {
+            items.push(BreedingItem {
+                name: if is_sp {
+                    "親系統LB(SP型)".to_string()
+                } else {
+                    "親系統LB".to_string()
+                },
+                points: if is_sp { 3 } else { 2 },
+                risk: (1 - reduced).max(0),
+                detail: "父母同屬一個親系統".to_string(),
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 7. メールライン活性配合 / ボトムライン活性配合（流行 × 零細）
+    // ------------------------------------------------------------------------
+    let is_minor = |idx: usize| -> bool {
+        snap.family_line(tree[idx].sub_line)
+            .is_some_and(|l| l.is_minor(area))
+    };
+    let is_pop = |idx: usize| -> bool {
+        snap.family_line(tree[idx].sub_line)
+            .is_some_and(|l| l.is_popular(area))
+    };
+    let is_pop_or_factor = |idx: usize| -> bool { is_pop(idx) || tree[idx].has_any_factor() };
+
+    if is_minor(3) && is_pop_or_factor(2) && is_pop_or_factor(4) && is_pop_or_factor(8) {
+        let dam_all_minor = [3, 6, 7, 12, 13, 14, 15].iter().all(|&i| is_minor(i));
+        let sire_all_pop = [2, 4, 5, 8, 9, 10, 11].iter().all(|&i| is_pop(i));
+        let (lv, pts) = if dam_all_minor && sire_all_pop {
+            (3, 10)
+        } else if dam_all_minor {
+            (2, 6)
+        } else {
+            (1, 3)
+        };
+        items.push(BreedingItem {
+            name: format!("父系活性Lv{}", lv),
+            points: pts,
+            risk: 0,
+            detail: "父系流行(或因子) × 母系零細".to_string(),
+        });
+    } else if is_minor(2) && is_pop_or_factor(3) && is_pop_or_factor(7) && is_pop_or_factor(15) {
+        let sire_all_minor = [2, 4, 5, 8, 9, 10, 11].iter().all(|&i| is_minor(i));
+        let dam_all_pop = [3, 6, 7, 12, 13, 14, 15].iter().all(|&i| is_pop(i));
+        let (lv, pts) = if sire_all_minor && dam_all_pop {
+            (3, 10)
+        } else if sire_all_minor {
+            (2, 6)
+        } else {
+            (1, 3)
+        };
+        items.push(BreedingItem {
+            name: format!("母系活性Lv{}", lv),
+            points: pts,
+            risk: 0,
+            detail: "父系零細 × 母系流行(或因子)".to_string(),
+        });
+    }
+
+    // ------------------------------------------------------------------------
+    // 8. SP / ST 昇華配合與 SPST 融合配合
+    // ------------------------------------------------------------------------
+    let all_attr = |indices: &[usize], a: u32| indices.iter().all(|&i| tree[i].attr == a);
+    if all_attr(&[2, 3], 1) {
+        let (lv, pts) = if all_attr(&[4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], 1) {
+            (3, 5)
+        } else if all_attr(&[4, 5, 6, 7], 1) {
+            (2, 3)
+        } else {
+            (1, 1)
+        };
+        items.push(BreedingItem {
+            name: format!("SP昇華Lv{}", lv),
+            points: pts,
+            risk: 0,
+            detail: "父母系統特性皆為 SP".to_string(),
+        });
+    } else if all_attr(&[2, 3], 2) {
+        let (lv, pts) = if all_attr(&[4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], 2) {
+            (3, 3)
+        } else if all_attr(&[4, 5, 6, 7], 2) {
+            (2, 2)
+        } else {
+            (1, 1)
+        };
+        items.push(BreedingItem {
+            name: format!("ST昇華Lv{}", lv),
+            points: pts,
+            risk: 0,
+            detail: "父母系統特性皆為 ST".to_string(),
+        });
+    } else if (all_attr(&[2, 4, 5], 1) && all_attr(&[3, 6, 7], 2))
+        || (all_attr(&[2, 4, 5], 2) && all_attr(&[3, 6, 7], 1))
+    {
+        let lv2 = (all_attr(&[2, 4, 5, 8, 9, 10, 11], 1)
+            && all_attr(&[3, 6, 7, 12, 13, 14, 15], 2))
+            || (all_attr(&[2, 4, 5, 8, 9, 10, 11], 2) && all_attr(&[3, 6, 7, 12, 13, 14, 15], 1));
+        items.push(BreedingItem {
+            name: if lv2 {
+                "SPST融合Lv2".to_string()
+            } else {
+                "SPST融合Lv1".to_string()
+            },
+            points: if lv2 { 4 } else { 2 },
+            risk: 0,
+            detail: "父系與母系分屬 SP / ST 系統特性".to_string(),
+        });
+    }
+
+    // ------------------------------------------------------------------------
+    // 9. 完全型活力補完（3代前 8 格皆具因子／確立始祖／零細血統）
+    // ------------------------------------------------------------------------
+    let full_vitality = (8..=15).all(|i| {
+        let n = tree[i];
+        n.blood_num != NULL_BLOOD_NUM
+            && (n.has_any_factor()
+                || snap.is_great_sire(n.blood_num)
+                || snap.is_famous_sire(n.blood_num)
+                || is_minor(i))
+    });
+    if full_vitality {
+        items.push(BreedingItem {
+            name: "完全型活力補完".to_string(),
+            points: 3,
+            risk: 0,
+            detail: "3代前8頭皆滿足名種牡馬／能力因子／異系條件".to_string(),
+        });
+    }
+
+    // ------------------------------------------------------------------------
+    // 10. 特殊配合（真稻妻／稻妻、真疾風／疾風、2018 そっくりさん、サヨナラ）
+    // ------------------------------------------------------------------------
+    if sire.abl.syunpatsu_old == 3
+        && sire.abl.konzyou_old < 2
+        && dam.abl.syunpatsu_old == 3
+        && dam.abl.konzyou_old < 2
+    {
+        let is_true = (6..=9).contains(&sire.abl.keiro) && (6..=9).contains(&dam.abl.keiro);
+        items.push(BreedingItem {
+            name: if is_true {
+                "真稻妻配合".to_string()
+            } else {
+                "稻妻配合".to_string()
+            },
+            points: if is_true { 12 } else { 6 },
+            risk: 0,
+            detail: "父母瞬發S且根性B以下（瞬發柔軟↑、根性↓）".to_string(),
+        });
+    } else if sire.abl.konzyou_old == 3
+        && sire.abl.syunpatsu_old < 2
+        && dam.abl.konzyou_old == 3
+        && dam.abl.syunpatsu_old < 2
+    {
+        let is_true = matches!(sire.abl.keiro, 1 | 4 | 5) && matches!(dam.abl.keiro, 1 | 4 | 5);
+        items.push(BreedingItem {
+            name: if is_true {
+                "真疾風配合".to_string()
+            } else {
+                "疾風配合".to_string()
+            },
+            points: if is_true { 12 } else { 6 },
+            risk: 0,
+            detail: "父母根性S且瞬發B以下（根性氣力↑、瞬發↓）".to_string(),
+        });
+    }
+
+    // 2018 新增：そっくりさん配合（毛色與臉部白徴相同）
+    if sire.abl.keiro == dam.abl.keiro && sire.abl.ryuusei == dam.abl.ryuusei {
+        items.push(BreedingItem {
+            name: "そっくりさん配合".to_string(),
+            points: 2,
+            risk: 0,
+            detail: format!("父母同毛色({})且同臉部白徴", sire.abl.keiro_label_zh()),
+        });
+    }
+
+    // サヨナラ配合 / Wサヨナラ配合
+    if sire.age >= 23 && !sire.is_retired {
+        let sole_in_area = snap
+            .family_line(tree[2].sub_line)
+            .is_some_and(|l| l.sire_count[sire.area.min(2)] == 1);
+        if sole_in_area {
+            let is_w = dam.age >= 15 && is_minor(3);
+            items.push(BreedingItem {
+                name: if is_w {
+                    "Wサヨナラ配合".to_string()
+                } else {
+                    "サヨナラ配合".to_string()
+                },
+                points: if is_w { 8 } else { 5 },
+                risk: 0,
+                detail: "23歲以上且同區該子系統僅餘1頭現役種公馬".to_string(),
+            });
+        }
+    }
+
+    let total_explosion: i32 = items.iter().map(|it| it.points).sum();
+    let total_risk: i32 = items.iter().map(|it| it.risk).sum();
+
+    Some((total_explosion, total_risk, is_outbreed, items, inbreeds))
+}
+
+/// 對指定種公馬或繁殖母馬執行全場異性一對多配種模擬，預設依總爆發力降冪排序
+pub fn simulate_for_horse(snap: &Wp8Snapshot, base: &HorseRow) -> Vec<BreedingResult> {
+    let mut results = Vec::new();
+
+    match base.category {
+        HorseCategory::Dam => {
+            for sire in &snap.sire_horses {
+                if let Some((explosion, risk, is_outbreed, items, inbreeds)) =
+                    evaluate_pair(snap, sire, base)
+                {
+                    let summary = build_summary(&items);
+                    results.push(BreedingResult {
+                        partner_id: sire.id,
+                        partner_name: sire.name.clone(),
+                        partner_age: sire.age,
+                        partner_sp: sire.abl.speed,
+                        partner_st: sire.abl.stamina,
+                        partner_sub_total: sire.abl.sub_total(),
+                        partner_area: sire.area,
+                        partner_is_player: sire.is_player_owned,
+                        partner_is_retired: sire.is_retired,
+                        partner_line_name: sire.family_line_name.clone(),
+                        partner_keiro: sire.abl.keiro_label_zh(),
+                        partner_breeding_tag: sire.breeding_tag,
+                        explosion,
+                        risk,
+                        is_outbreed,
+                        summary,
+                        items,
+                        inbreeds,
+                    });
+                }
+            }
+        }
+        HorseCategory::Sire => {
+            for dam in &snap.dam_horses {
+                if let Some((explosion, risk, is_outbreed, items, inbreeds)) =
+                    evaluate_pair(snap, base, dam)
+                {
+                    let summary = build_summary(&items);
+                    results.push(BreedingResult {
+                        partner_id: dam.id,
+                        partner_name: dam.name.clone(),
+                        partner_age: dam.age,
+                        partner_sp: dam.abl.speed,
+                        partner_st: dam.abl.stamina,
+                        partner_sub_total: dam.abl.sub_total(),
+                        partner_area: dam.area,
+                        partner_is_player: dam.is_player_owned,
+                        partner_is_retired: dam.is_retired,
+                        partner_line_name: dam.family_line_name.clone(),
+                        partner_keiro: dam.abl.keiro_label_zh(),
+                        partner_breeding_tag: dam.breeding_tag,
+                        explosion,
+                        risk,
+                        is_outbreed,
+                        summary,
+                        items,
+                        inbreeds,
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+
+    results.sort_by(|a, b| {
+        b.explosion
+            .cmp(&a.explosion)
+            .then_with(|| a.risk.cmp(&b.risk))
+            .then_with(|| b.partner_sp.cmp(&a.partner_sp))
+    });
+    results
+}
+
+fn build_summary(items: &[BreedingItem]) -> String {
+    let mut parts: Vec<String> = items
+        .iter()
+        .filter(|it| it.points > 0)
+        .map(|it| format!("{}+{}", it.name, it.points))
+        .collect();
+    if parts.is_empty() {
+        return "無明顯加成".to_string();
+    }
+    if parts.len() > 5 {
+        parts.truncate(5);
+        parts.push("…".to_string());
+    }
+    parts.join(" / ")
+}
