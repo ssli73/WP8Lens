@@ -23,6 +23,10 @@ pub struct BreedingResult {
     pub partner_is_player: bool,
     pub partner_is_retired: bool,
     pub partner_line_name: String,
+    pub partner_mare_line: String,
+    pub partner_mare_rank: u8,
+    pub partner_hyaku_rank: u32,
+    pub partner_is_dmatch: bool,
     pub partner_keiro: &'static str,
     pub partner_breeding_tag: &'static str,
     pub explosion: i32,
@@ -627,6 +631,50 @@ fn evaluate_pair(
         }
     }
 
+    // ------------------------------------------------------------------------
+    // 11. 牝系／名牝系／W名牝系配合（對齊 Breeding.cs ChkMareLine）
+    // ------------------------------------------------------------------------
+    if sire.mare_rank > 0 && dam.mare_rank > 0 {
+        let (name, pts) = match (sire.mare_rank, dam.mare_rank) {
+            (2, 2) => ("W名牝系配合", 4),
+            (2, _) | (_, 2) => ("名牝系配合", 3),
+            _ => ("牝系配合", 2),
+        };
+        items.push(BreedingItem {
+            name: name.to_string(),
+            points: pts,
+            risk: 0,
+            detail: format!("父：{} × 母：{}", sire.mare_line_name, dam.mare_line_name),
+        });
+    }
+
+    // ------------------------------------------------------------------------
+    // 12. 100 選配合（父母皆入選歷代名馬 100 選，爆發 +4）
+    // ------------------------------------------------------------------------
+    if sire.hyaku_rank > 0 && dam.hyaku_rank > 0 {
+        items.push(BreedingItem {
+            name: "100選配合".to_string(),
+            points: 4,
+            risk: 0,
+            detail: format!(
+                "父母皆入選歷代名馬100選（父 #{} × 母 #{}）",
+                sire.hyaku_rank, dam.hyaku_rank
+            ),
+        });
+    }
+
+    // ------------------------------------------------------------------------
+    // 13. ドリームマッチ配合（父母皆曾以自家所有馬於 Dream Match 奪冠，爆發 +3）
+    // ------------------------------------------------------------------------
+    if sire.is_dmatch_winner && dam.is_dmatch_winner {
+        items.push(BreedingItem {
+            name: "Dream Match配合".to_string(),
+            points: 3,
+            risk: 0,
+            detail: "父母皆為自家所有之 Dream Match 冠軍馬".to_string(),
+        });
+    }
+
     let total_explosion: i32 = items.iter().map(|it| it.points).sum();
     let total_risk: i32 = items.iter().map(|it| it.risk).sum();
 
@@ -655,6 +703,10 @@ pub fn simulate_for_horse(snap: &Wp8Snapshot, base: &HorseRow) -> Vec<BreedingRe
                         partner_is_player: sire.is_player_owned,
                         partner_is_retired: sire.is_retired,
                         partner_line_name: sire.family_line_name.clone(),
+                        partner_mare_line: sire.mare_line_name.clone(),
+                        partner_mare_rank: sire.mare_rank,
+                        partner_hyaku_rank: sire.hyaku_rank,
+                        partner_is_dmatch: sire.is_dmatch_winner,
                         partner_keiro: sire.abl.keiro_label_zh(),
                         partner_breeding_tag: sire.breeding_tag,
                         explosion,
@@ -684,6 +736,10 @@ pub fn simulate_for_horse(snap: &Wp8Snapshot, base: &HorseRow) -> Vec<BreedingRe
                         partner_is_player: dam.is_player_owned,
                         partner_is_retired: dam.is_retired,
                         partner_line_name: dam.family_line_name.clone(),
+                        partner_mare_line: dam.mare_line_name.clone(),
+                        partner_mare_rank: dam.mare_rank,
+                        partner_hyaku_rank: dam.hyaku_rank,
+                        partner_is_dmatch: dam.is_dmatch_winner,
                         partner_keiro: dam.abl.keiro_label_zh(),
                         partner_breeding_tag: dam.breeding_tag,
                         explosion,

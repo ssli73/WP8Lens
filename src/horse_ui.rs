@@ -50,6 +50,7 @@ pub struct HorseViewerUi {
     hide_retired: bool,
     only_has_factor: bool,
     only_special_tag: bool,
+    only_meihin: bool,
     search: String,
     sort_key: SortKey,
     sort_desc: bool,
@@ -94,6 +95,7 @@ impl Default for HorseViewerUi {
             hide_retired: true,
             only_has_factor: false,
             only_special_tag: false,
+            only_meihin: false,
             search: String::new(),
             sort_key: SortKey::Speed,
             sort_desc: true,
@@ -446,10 +448,28 @@ impl HorseViewerUi {
         // 底部：選中配對的逐項計分明細
         if let Some(pair) = selected_pair {
             ui.separator();
-            let tag_note = if pair.partner_breeding_tag.is_empty() {
+            let mut extra_tags = Vec::new();
+            if !pair.partner_mare_line.is_empty() {
+                let prefix = match pair.partner_mare_rank {
+                    2 => "名牝系:",
+                    1 => "主流牝系:",
+                    _ => "牝系:",
+                };
+                extra_tags.push(format!("{}{}", prefix, pair.partner_mare_line));
+            }
+            if pair.partner_hyaku_rank > 0 {
+                extra_tags.push(format!("100選#{}", pair.partner_hyaku_rank));
+            }
+            if pair.partner_is_dmatch {
+                extra_tags.push("DM冠".to_string());
+            }
+            if !pair.partner_breeding_tag.is_empty() {
+                extra_tags.push(pair.partner_breeding_tag.to_string());
+            }
+            let extra_str = if extra_tags.is_empty() {
                 String::new()
             } else {
-                format!(" ｜ 資格：{}", pair.partner_breeding_tag)
+                format!(" ｜ {}", extra_tags.join(" / "))
             };
             ui.label(
                 egui::RichText::new(format!(
@@ -460,7 +480,7 @@ impl HorseViewerUi {
                     pair.risk,
                     pair.partner_line_name,
                     pair.partner_keiro,
-                    tag_note
+                    extra_str
                 ))
                 .size(13.5)
                 .color(egui::Color32::from_rgb(255, 230, 140))
@@ -672,6 +692,7 @@ impl HorseViewerUi {
                     ui.checkbox(&mut self.only_has_factor, "有因子");
                 }
                 ui.checkbox(&mut self.only_special_tag, "稻妻/疾風");
+                ui.checkbox(&mut self.only_meihin, "名牝系");
 
                 ui.separator();
                 ui.label("搜尋：");
@@ -902,6 +923,11 @@ impl HorseViewerUi {
                     if self.only_special_tag && h.breeding_tag.is_empty() {
                         continue;
                     }
+
+                    if self.only_meihin && h.mare_rank < 2 {
+                        continue;
+                    }
+
                     if !kw.is_empty()
                         && !h.name.to_lowercase().contains(&kw)
                         && !h.father_name.to_lowercase().contains(&kw)
@@ -1131,19 +1157,39 @@ impl HorseViewerUi {
                     } else {
                         h.factors_text.clone()
                     };
-                    let tag_txt = if h.breeding_tag.is_empty() {
+                                        let mare_txt = if h.mare_line_name.is_empty() {
+                        String::new()
+                    } else if h.mare_rank == 2 {
+                        format!(" ｜ 名牝系：{}", h.mare_line_name)
+                    } else if h.mare_rank == 1 {
+                        format!(" ｜ 主流牝系：{}", h.mare_line_name)
+                    } else {
+                        format!(" ｜ 牝系：{}", h.mare_line_name)
+                    };
+                    let mut badges = Vec::new();
+                    if !h.breeding_tag.is_empty() {
+                        badges.push(h.breeding_tag.to_string());
+                    }
+                    if h.hyaku_rank > 0 {
+                        badges.push(format!("100選#{}", h.hyaku_rank));
+                    }
+                    if h.is_dmatch_winner {
+                        badges.push("DM冠".to_string());
+                    }
+                    let badge_txt = if badges.is_empty() {
                         String::new()
                     } else {
-                        format!(" ｜ 特殊資格：{}", h.breeding_tag)
+                        format!(" ｜ [{}]", badges.join(" / "))
                     };
                     ui.label(
                         egui::RichText::new(format!(
-                            "{} ｜ 因子：{} ｜ 毛色：{}（白徴#{}）{}",
+                            "{}{} ｜ 因子：{} ｜ 毛色：{}（白徴#{}）{}",
                             line_txt,
+                            mare_txt,
                             factor_txt,
                             h.abl.keiro_label_zh(),
                             h.abl.ryuusei,
-                            tag_txt
+                            badge_txt
                         ))
                         .size(13.0)
                         .color(egui::Color32::from_rgb(175, 225, 255)),

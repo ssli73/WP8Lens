@@ -36,6 +36,10 @@ pub struct VersionAddresses {
     pub abl_table: TableSpec,
     pub blood_table: TableSpec,
     pub family_line_table: TableSpec,
+    pub mare_line_table: TableSpec,
+    pub mare_table: TableSpec,
+    pub hyaku_table: TableSpec,
+    pub dmatch_table: TableSpec,
     pub race_table: TableSpec,
     pub child_table: TableSpec,
     pub sire_table: TableSpec,
@@ -48,11 +52,11 @@ pub struct VersionAddresses {
 impl VersionAddresses {
     pub fn for_version(ver: GameVersion) -> Self {
         // 相對於 v1.01 的各區段位址位移
-        let (d_char, d_main, d_shizitsu, d_time_sire_name, d_child) = match ver {
-            GameVersion::V101 => (0x0000, 0x0000, 0x0000, 0x0000, 0x0000),
-            GameVersion::V102 => (0x0100, 0x0100, 0x0100, 0x0100, 0x0100),
-            GameVersion::V104 => (0x00E0, 0x00E0, 0x00E0, 0x00E0, 0x00E0),
-            GameVersion::V105 => (0x10E0, 0x11F0, 0x11F4, 0x1248, 0x124C),
+        let (d_char, d_mare, d_main, d_shizitsu, d_time_sire_name, d_child) = match ver {
+            GameVersion::V101 => (0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000),
+            GameVersion::V102 => (0x0100, 0x0100, 0x0100, 0x0100, 0x0100, 0x0100),
+            GameVersion::V104 => (0x00E0, 0x0100, 0x00E0, 0x00E0, 0x00E0, 0x00E0),
+            GameVersion::V105 => (0x10E0, 0x1100, 0x11F0, 0x11F4, 0x1248, 0x124C),
         };
 
         Self {
@@ -73,6 +77,26 @@ impl VersionAddresses {
                 ptr_addr: 0x00E2_2A60 + d_main,
                 rec_size: 0x2C,
                 rec_count: 0xC8,
+            },
+            mare_line_table: TableSpec {
+                ptr_addr: 0x00D2_0678 + d_mare,
+                rec_size: 0x48,
+                rec_count: 0xC800,
+            },
+            mare_table: TableSpec {
+                ptr_addr: 0x00D2_0670 + d_mare,
+                rec_size: 0x5B8,
+                rec_count: 0x37,
+            },
+            hyaku_table: TableSpec {
+                ptr_addr: 0x00E2_EDC4 + d_time_sire_name,
+                rec_size: 0xDC,
+                rec_count: 100,
+            },
+            dmatch_table: TableSpec {
+                ptr_addr: 0x00E3_4578 + d_time_sire_name,
+                rec_size: 0x10,
+                rec_count: 5000,
             },
             race_table: TableSpec {
                 ptr_addr: 0x00E2_3568 + d_main,
@@ -255,6 +279,14 @@ impl ProcessReader {
             ));
         }
         self.read_bytes(base_addr, spec.rec_size * spec.rec_count)
+    }
+
+    /// 直接從固定資料位址整塊讀入表格（如 100 選與 Dream Match 表，不先解參照指標）
+    pub fn read_direct_table(&self, spec: TableSpec) -> Result<Vec<u8>, String> {
+        if spec.ptr_addr < 0x0010_0000 {
+            return Err(format!("資料表位址無效 (0x{:08X})", spec.ptr_addr));
+        }
+        self.read_bytes(spec.ptr_addr, spec.rec_size * spec.rec_count)
     }
 }
 
