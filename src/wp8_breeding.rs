@@ -188,9 +188,32 @@ fn build_pedigree_for_rows(
         return None;
     }
 
-    // 母方
-    let dam_blood = dam.blood_num?;
-    tree[3] = fill_node(dam_blood);
+    // 母方：若為正式繁殖母馬直接用 blood_num；若為未退役預備母馬（現役／幼駒）則以父母血統展開 4 代樹
+    if let Some(db) = dam.blood_num {
+        tree[3] = fill_node(db);
+    } else if dam.father_blood_num.is_some() || dam.mother_blood_num.is_some() {
+        let sub_line = dam.sub_line_id.unwrap_or(NULL_FAMILY_LINE_NUM);
+        let (parent_line, attr) = snap
+            .family_line(sub_line)
+            .map(|l| (l.root_parent_num, l.attr))
+            .unwrap_or((dam.root_parent_line_id.unwrap_or(NULL_FAMILY_LINE_NUM), 0));
+        tree[3] = PedNode {
+            blood_num: NULL_BLOOD_NUM,
+            sub_line,
+            parent_line,
+            attr,
+            factor_left: 9,
+            factor_right: 9,
+        };
+        if let Some(fb) = dam.father_blood_num {
+            tree[6] = fill_node(fb);
+        }
+        if let Some(mb) = dam.mother_blood_num {
+            tree[7] = fill_node(mb);
+        }
+    } else {
+        return None;
+    }
 
     for i in 2..=15 {
         let bn = tree[i].blood_num;

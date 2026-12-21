@@ -12,6 +12,7 @@ use crate::wp8_races::{
 };
 use eframe::egui;
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SortKey {
@@ -144,6 +145,7 @@ pub struct HorseViewerUi {
     only_has_factor: bool,
     only_special_tag: bool,
     only_meihin: bool,
+    only_cycle8: bool,
 
     // 各分頁年齡與地區勾選篩選
     filter_race_age2: bool,
@@ -208,6 +210,7 @@ impl Default for HorseViewerUi {
             only_has_factor: false,
             only_special_tag: false,
             only_meihin: false,
+            only_cycle8: false,
             filter_race_age2: true,
             filter_race_age3: true,
             filter_race_age_old: true,
@@ -714,6 +717,7 @@ impl HorseViewerUi {
         ctx: &egui::Context,
         show_translator: &mut bool,
         show_cycle: &mut bool,
+        cycle_sire_tags: &HashMap<u32, String>,
         locked: bool,
         default_pos: egui::Pos2,
     ) -> Option<egui::Rect> {
@@ -910,6 +914,11 @@ impl HorseViewerUi {
                 }
                 ui.checkbox(&mut self.only_special_tag, "稻妻/疾風");
                 ui.checkbox(&mut self.only_meihin, "名牝系");
+                if self.category == HorseCategory::Sire {
+                    ui.checkbox(&mut self.only_cycle8, "8系循環")
+                        .on_hover_text("只看 8 系循環設定的一代、二代種公馬（若公馬在他牧場，請取消勾選「只看自家馬」）");
+                }
+
 
                 ui.separator();
                 match self.category {
@@ -1258,6 +1267,14 @@ impl HorseViewerUi {
                         continue;
                     }
 
+                    if self.only_cycle8
+                        && self.category == HorseCategory::Sire
+                        && !cycle_sire_tags.contains_key(&h.id)
+                    {
+                        continue;
+                    }
+
+
                     // 地區勾選篩選（全部 4 分頁）
                     let area_ok = match h.area {
                         0 => self.filter_area_jp,
@@ -1496,11 +1513,16 @@ impl HorseViewerUi {
                                     selected_detail = Some(h.clone());
                                 }
                                 let is_cur = h.id == current_id && current_id != 0;
-                                let name_txt = if is_cur {
+                                                                let mut name_txt = if is_cur {
                                     format!("★ {}", h.name)
                                 } else {
                                     h.name.clone()
                                 };
+                                if self.only_cycle8 && self.category == HorseCategory::Sire {
+                                    if let Some(tag) = cycle_sire_tags.get(&h.id) {
+                                        name_txt = format!("[{}] {}", tag, name_txt);
+                                    }
+                                }
 
                                 let name_resp = ui
                                     .selectable_label(is_sel, name_txt)

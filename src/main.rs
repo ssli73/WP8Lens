@@ -42,6 +42,8 @@ const VK_KEY_Q: i32 = 0x51;
 const VK_KEY_T: i32 = 0x54;
 
 #[cfg(target_os = "windows")]
+const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
+#[cfg(target_os = "windows")]
 #[link(name = "winmm")]
 unsafe extern "system" {
     fn timeBeginPeriod(uperiod: u32) -> u32;
@@ -64,6 +66,10 @@ unsafe extern "system" {
 #[cfg(target_os = "windows")]
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn SetWindowDisplayAffinity(
+        hwnd: winapi::shared::windef::HWND,
+        dw_affinity: winapi::shared::minwindef::DWORD,
+    ) -> winapi::shared::minwindef::BOOL;
     fn SwitchToThisWindow(
         hwnd: winapi::shared::windef::HWND,
         f_alt_tab: winapi::shared::minwindef::BOOL,
@@ -232,6 +238,8 @@ struct Wp8TranslatorApp {
     hit_test_state: Arc<Mutex<HitTestState>>,
     #[cfg(target_os = "windows")]
     hit_test_started: bool,
+    #[cfg(target_os = "windows")]
+    affinity_applied: bool,
 }
 
 impl Default for Wp8TranslatorApp {
@@ -295,6 +303,8 @@ impl Default for Wp8TranslatorApp {
             })),
             #[cfg(target_os = "windows")]
             hit_test_started: false,
+            #[cfg(target_os = "windows")]
+            affinity_applied: false,
         }
     }
 }
@@ -505,10 +515,17 @@ impl eframe::App for Wp8TranslatorApp {
 
                 // 2. 常駐記憶體看馬器視窗（框選翻譯範圍時暫時隱藏，避免擋住畫面）
                 if !self.ui.is_selecting() {
+                    let cycle_sire_tags = self
+                        .horse_ui
+                        .snapshot()
+                        .map(|snap| self.cycle_ui.cycle_sire_tags(snap))
+                        .unwrap_or_default();
+
                     if let Some(rect) = self.horse_ui.show(
                         ctx,
                         &mut self.show_window,
                         &mut self.show_cycle_window,
+                        &cycle_sire_tags,
                         self.ui.cfg.lock_window,
                         self.horse_pos,
                     ) {
@@ -577,6 +594,11 @@ impl eframe::App for Wp8TranslatorApp {
 
             if overlay_hwnd != 0 {
                 let hwnd = overlay_hwnd as winapi::shared::windef::HWND;
+
+                if !self.affinity_applied {
+                    unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
+                    self.affinity_applied = true;
+                }
 
                 if selecting_just_started || force_interactive {
                     let currently_ct = unsafe {
