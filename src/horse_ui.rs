@@ -177,6 +177,10 @@ impl HorseViewerUi {
         self.snapshot_rev
     }
 
+    pub fn version(&self) -> GameVersion {
+        self.version
+    }
+
     fn open_breeding_sim(&mut self, base: &HorseRow) {
         let Some(snap) = &self.snapshot else {
             return;

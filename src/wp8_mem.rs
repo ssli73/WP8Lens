@@ -31,6 +31,7 @@ pub struct TableSpec {
 #[derive(Clone, Copy)]
 pub struct VersionAddresses {
     pub current_char_ptr: u32,
+    pub text_buf_addr: u32,
     pub current_week_addr: u32,
     pub current_year_addr: u32,
     pub abl_table: TableSpec,
@@ -61,6 +62,7 @@ impl VersionAddresses {
 
         Self {
             current_char_ptr: 0x00DC_5F9C + d_char,
+            text_buf_addr: 0x00DC_8A6C + d_char,
             current_week_addr: 0x00E2_9FDC + d_time_sire_name,
             current_year_addr: 0x00E5_44E4 + d_time_sire_name,
             abl_table: TableSpec {

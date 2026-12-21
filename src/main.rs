@@ -495,7 +495,12 @@ impl eframe::App for Wp8TranslatorApp {
             .frame(egui::Frame::none().fill(egui::Color32::TRANSPARENT))
             .show(ctx, |_ui| {
                 // 1. 翻譯助手視窗與全螢幕框選遮罩
-                if let Some(rect) = self.ui.show(ctx, &mut self.show_window, self.window_pos) {
+                if let Some(rect) = self.ui.show(
+                    ctx,
+                    &mut self.show_window,
+                    self.window_pos,
+                    self.horse_ui.version(),
+                ) {
                     if !self.ui.is_selecting() && rect.width() > 20.0 && rect.height() > 20.0 {
                         if let Some(prev) = self.last_rect {
                             if (rect.min - prev.min).length_sq() > 0.25 {

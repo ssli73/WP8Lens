@@ -188,6 +188,41 @@ pub fn translate_wp8_rect(api_key: &str, model: &str, rect: [i32; 4]) -> Result<
     Ok(cleaned.to_string())
 }
 
+/// 直接將從遊戲記憶體讀取到的日文對話交由 Gemini 翻譯為繁體中文（免截圖、低 Token 消耗）
+pub fn translate_wp8_text(api_key: &str, model: &str, jp_text: &str) -> Result<String, String> {
+    let trimmed = jp_text.trim();
+    if trimmed.is_empty() {
+        return Err("記憶體對話緩衝區目前為空".to_string());
+    }
+    let user_glossary = load_user_glossary();
+
+    let prompt = format!(
+        "\
+你是《Winning Post 8 2018》（賽馬大亨 8 2018）繁體中文翻譯助手，請將以下遊戲日文原文翻譯成自然流暢的繁體中文（台灣賽馬習慣用語）。
+規則：
+1. 賽馬術語：芝＝草地、ダート＝泥地、逃げ＝領放、先行＝先行、差し＝居中、追込＝後追、調教＝訓練、配合＝配種、牡馬＝公馬、牝馬＝母馬、騸馬＝閹馬、種牡馬＝種公馬、繁殖牝馬＝繁殖母馬、幼駒＝幼馬、重賞＝分級賽、斤量＝負磅、馬場状態＝場地狀態、疲労＝疲勞、調子＝狀態。
+2. 史實馬名、騎師、調教師與賽事名若為常見譯名直接翻譯，冷門外來語可採自然音譯。
+3. 僅輸出翻譯後的繁體中文內容，嚴禁輸出開場白、解釋或重複日文原文。{}
+
+日文原文：
+{}",
+        user_glossary, trimmed
+    );
+
+    let payload = json!({
+        "contents": [{
+            "parts": [{ "text": prompt }]
+        }],
+        "generationConfig": {
+            "temperature": 0.2,
+            "maxOutputTokens": 1024,
+            "thinkingConfig": build_thinking_config(model)
+        }
+    });
+
+    call_gemini_api(api_key, model, &payload)
+}
+
 fn call_gemini_api(api_key: &str, model: &str, payload: &Value) -> Result<String, String> {
     let url = format!(
         "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",

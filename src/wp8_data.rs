@@ -1692,3 +1692,59 @@ pub fn write_child_horse_lifespan(
     let w1 = rw.read_u32(off)?;
     rw.write_u32(off, set_bits(w1, 24, 0x7F, lifespan.min(127)))
 }
+
+/// 清理光榮對話緩衝內的控制碼並完整保留 Shift-JIS 雙位元組漢字
+fn clean_wp8_dialogue_bytes(raw: &[u8]) -> Vec<u8> {
+    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    let slice = &raw[..end];
+    let mut out = Vec::with_capacity(slice.len());
+    let mut i = 0;
+
+    while i < slice.len() {
+        let b = slice[i];
+        // Shift-JIS 雙位元組字元（避免漢字第二碼碰巧為 0x92 / 0x8A 時被誤濾）
+        if ((0x81..=0x9F).contains(&b) || (0xE0..=0xFC).contains(&b)) && i + 1 < slice.len() {
+            out.push(b);
+            out.push(slice[i + 1]);
+            i += 2;
+            continue;
+        }
+        // 光榮控制碼：(0x15, 0x92) 與 (0x11, 0x8A)
+        if i + 1 < slice.len()
+            && ((b == 0x15 && slice[i + 1] == 0x92) || (b == 0x11 && slice[i + 1] == 0x8A))
+        {
+            i += 2;
+            continue;
+        }
+        // 保留換行與一般字元，濾除 0x1F (31) 等控制碼
+        if b == b'\n' || b >= 0x20 {
+            out.push(b);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// 直接讀取遊戲記憶體內的即時對話文字（Shift-JIS 轉 UTF-8）
+#[cfg(target_os = "windows")]
+pub fn read_wp8_dialogue_text(
+    ver: GameVersion,
+    override_addr: Option<u32>,
+) -> Result<String, String> {
+    let addr = override_addr.unwrap_or_else(|| VersionAddresses::for_version(ver).text_buf_addr);
+    let reader = ProcessReader::open_wp8()?;
+    let raw = reader.read_bytes(addr, 512)?;
+    let cleaned = clean_wp8_dialogue_bytes(&raw);
+    if cleaned.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(decode_sjis_zstr(&cleaned).trim().to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn read_wp8_dialogue_text(
+    _ver: GameVersion,
+    _override_addr: Option<u32>,
+) -> Result<String, String> {
+    Err("記憶體讀取僅支援 Windows".to_string())
+}

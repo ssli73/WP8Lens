@@ -1,6 +1,9 @@
 use crate::config::{AppConfig, load_config, save_lock_window, save_slot_rect};
-use crate::gemini::translate_wp8_rect;
+use crate::gemini::{translate_wp8_rect, translate_wp8_text};
+use crate::wp8_data::read_wp8_dialogue_text;
+use crate::wp8_mem::GameVersion;
 use eframe::egui;
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -13,6 +16,7 @@ pub enum SelectMode {
 
 struct TranslationDone {
     tag: String,
+    source_jp: Option<String>,
     result: Result<String, String>,
 }
 
@@ -23,6 +27,14 @@ pub struct TranslatorUi {
     drag_start: Option<egui::Pos2>,
     drag_curr: Option<egui::Pos2>,
     pending_capture: Option<([i32; 4], String, u8)>,
+
+    // 記憶體即時對話翻譯狀態
+    auto_mem_translate: bool,
+    show_raw_jp: bool,
+    last_mem_poll: f64,
+    last_seen_jp: String,
+    last_raw_jp: String,
+    text_cache: HashMap<String, String>,
 
     is_loading: bool,
     display_text: String,
@@ -43,6 +55,12 @@ impl TranslatorUi {
             drag_start: None,
             drag_curr: None,
             pending_capture: None,
+            auto_mem_translate: false,
+            show_raw_jp: true,
+            last_mem_poll: 0.0,
+            last_seen_jp: String::new(),
+            last_raw_jp: String::new(),
+            text_cache: HashMap::new(),
             is_loading: false,
             display_text: String::new(),
             history: Vec::new(),
@@ -100,6 +118,91 @@ impl TranslatorUi {
         }
     }
 
+    /// 讀取記憶體對話並翻譯（from_auto 為 true 時，文字沒變動不重複觸發）
+    pub fn trigger_mem_translate(
+        &mut self,
+        ctx: &egui::Context,
+        ver: GameVersion,
+        from_auto: bool,
+    ) {
+        let now = ctx.input(|i| i.time);
+        match read_wp8_dialogue_text(ver, self.cfg.text_addr_override) {
+            Ok(jp) => {
+                if jp.is_empty() {
+                    if !from_auto {
+                        self.status_msg = Some((
+                            "記憶體對話緩衝目前無文字（請先在遊戲中顯示對話）".to_string(),
+                            false,
+                            now + 3.0,
+                        ));
+                    }
+                    return;
+                }
+                if from_auto && jp == self.last_seen_jp {
+                    return;
+                }
+                self.last_seen_jp = jp.clone();
+                self.last_raw_jp = jp.clone();
+
+                // 命中快取直接顯示，不消耗 API 額度
+                if let Some(cached) = self.text_cache.get(&jp).cloned() {
+                    self.display_text = cached.clone();
+                    self.push_history("記憶體對話(快取)".to_string(), cached);
+                    self.status_msg =
+                        Some(("記憶體對話翻譯完成（快取）".to_string(), true, now + 2.0));
+                    return;
+                }
+
+                self.start_text_translate(ctx, jp, "記憶體對話".to_string());
+            }
+            Err(e) => {
+                if !from_auto {
+                    self.status_msg =
+                        Some((format!("讀取記憶體對話失敗：{}", e), false, now + 4.0));
+                }
+            }
+        }
+    }
+
+    fn push_history(&mut self, tag: String, text: String) {
+        self.history.push((tag, text));
+        if self.history.len() > 20 {
+            self.history.remove(0);
+        }
+        self.history_idx = Some(self.history.len() - 1);
+    }
+
+    fn start_text_translate(&mut self, ctx: &egui::Context, jp_text: String, tag: String) {
+        let now = ctx.input(|i| i.time);
+        if self.cfg.api_key.is_empty() {
+            self.status_msg = Some((
+                "尚未設定 apiKey，請編輯 config.ini 後按「重讀設定」".to_string(),
+                false,
+                now + 4.5,
+            ));
+            return;
+        }
+        if self.is_loading {
+            return;
+        }
+
+        self.is_loading = true;
+        let api_key = self.cfg.api_key.clone();
+        let model = self.cfg.model.clone();
+        let tx = self.tx.clone();
+        let ctx_clone = ctx.clone();
+
+        std::thread::spawn(move || {
+            let result = translate_wp8_text(&api_key, &model, &jp_text);
+            let _ = tx.send(TranslationDone {
+                tag,
+                source_jp: Some(jp_text),
+                result,
+            });
+            ctx_clone.request_repaint();
+        });
+    }
+
     fn start_capture_translate(&mut self, ctx: &egui::Context, rect: [i32; 4], tag: String) {
         let now = ctx.input(|i| i.time);
         if self.cfg.api_key.is_empty() {
@@ -122,7 +225,11 @@ impl TranslatorUi {
 
         std::thread::spawn(move || {
             let result = translate_wp8_rect(&api_key, &model, rect);
-            let _ = tx.send(TranslationDone { tag, result });
+            let _ = tx.send(TranslationDone {
+                tag,
+                source_jp: None,
+                result,
+            });
             ctx_clone.request_repaint();
         });
     }
@@ -147,6 +254,7 @@ impl TranslatorUi {
         ctx: &egui::Context,
         is_open: &mut bool,
         pos: egui::Pos2,
+        ver: GameVersion,
     ) -> Option<egui::Rect> {
         let now = ctx.input(|i| i.time);
 
@@ -155,12 +263,14 @@ impl TranslatorUi {
             self.is_loading = false;
             match done.result {
                 Ok(text) => {
-                    self.display_text = text.clone();
-                    self.history.push((done.tag.clone(), text));
-                    if self.history.len() > 20 {
-                        self.history.remove(0);
+                    if let Some(jp) = done.source_jp {
+                        if self.text_cache.len() > 200 {
+                            self.text_cache.clear();
+                        }
+                        self.text_cache.insert(jp, text.clone());
                     }
-                    self.history_idx = Some(self.history.len() - 1);
+                    self.display_text = text.clone();
+                    self.push_history(done.tag.clone(), text);
                     self.status_msg = Some((format!("{}翻譯完成", done.tag), true, now + 2.5));
                 }
                 Err(e) => {
@@ -320,7 +430,13 @@ impl TranslatorUi {
             return None;
         }
 
-        // 4. 翻譯助手主視窗
+        // 4. 開啟「自動翻對話」時每 0.35 秒輪詢一次記憶體對話緩衝
+        if self.auto_mem_translate && !self.is_loading && now - self.last_mem_poll >= 0.35 {
+            self.last_mem_poll = now;
+            self.trigger_mem_translate(ctx, ver, true);
+        }
+
+        // 5. 翻譯助手主視窗
         let mut window_open = *is_open;
         let mut window_rect = None;
         let response = egui::Window::new(
@@ -334,8 +450,8 @@ impl TranslatorUi {
         .resizable(true)
         .movable(!self.cfg.lock_window)
         .default_pos(pos)
-        .default_width(520.0)
-        .min_width(400.0)
+        .default_width(540.0)
+        .min_width(420.0)
         .show(ctx, |ui| {
             let style = ui.style_mut();
             style
@@ -363,11 +479,45 @@ impl TranslatorUi {
                 ui.separator();
             }
 
-            // 第一排：主要翻譯觸發按鈕
+            // 第一排：記憶體純文字翻譯（免截圖、自動監聽）
             ui.horizontal_wrapped(|ui| {
-                let s1_label = if self.is_loading { "翻譯中..." } else { "翻對話 (Alt+1)" };
+                let mem_label = if self.is_loading {
+                    "翻譯中..."
+                } else {
+                    "讀記憶體翻"
+                };
+                let btn_mem = egui::Button::new(
+                    egui::RichText::new(mem_label)
+                        .color(egui::Color32::WHITE)
+                        .strong(),
+                )
+                .fill(egui::Color32::from_rgb(130, 58, 165));
+                if ui
+                    .add_enabled(!self.is_loading, btn_mem.min_size(egui::vec2(114.0, 30.0)))
+                    .on_hover_text("直接從 WP8_2018.exe 記憶體讀取日文對話並翻譯（免截圖、低 Token）")
+                    .clicked()
+                {
+                    self.trigger_mem_translate(ctx, ver, false);
+                }
+
+                if ui
+                    .checkbox(&mut self.auto_mem_translate, "自動翻對話")
+                    .on_hover_text("開啟後每 0.35 秒偵測遊戲對話變動並自動翻譯（同句直接讀快取）")
+                    .changed()
+                {
+                    if self.auto_mem_translate {
+                        self.last_seen_jp.clear();
+                        self.last_mem_poll = 0.0;
+                    }
+                }
+
+                ui.checkbox(&mut self.show_raw_jp, "顯示日文原文");
+            });
+
+            // 第二排：截圖翻譯觸發按鈕（適合選單、介面、馬匹說明等非對話區塊）
+            ui.horizontal_wrapped(|ui| {
                 let btn_s1 = egui::Button::new(
-                    egui::RichText::new(s1_label)
+                    egui::RichText::new("截對話 (Alt+1)")
                         .color(egui::Color32::WHITE)
                         .strong(),
                 )
@@ -375,7 +525,7 @@ impl TranslatorUi {
                 if ui
                     .add_enabled(
                         self.cfg.slot1_rect.is_some() && !self.is_loading,
-                        btn_s1.min_size(egui::vec2(126.0, 30.0)),
+                        btn_s1.min_size(egui::vec2(124.0, 28.0)),
                     )
                     .on_hover_text("重新擷取【範圍 1】並翻譯（快捷鍵 Alt+1）")
                     .clicked()
@@ -384,7 +534,7 @@ impl TranslatorUi {
                 }
 
                 let btn_s2 = egui::Button::new(
-                    egui::RichText::new("翻畫面 (Alt+2)")
+                    egui::RichText::new("截畫面 (Alt+2)")
                         .color(egui::Color32::WHITE)
                         .strong(),
                 )
@@ -392,7 +542,7 @@ impl TranslatorUi {
                 if ui
                     .add_enabled(
                         self.cfg.slot2_rect.is_some() && !self.is_loading,
-                        btn_s2.min_size(egui::vec2(126.0, 30.0)),
+                        btn_s2.min_size(egui::vec2(124.0, 28.0)),
                     )
                     .on_hover_text("重新擷取【範圍 2】並翻譯（快捷鍵 Alt+2）")
                     .clicked()
@@ -407,7 +557,7 @@ impl TranslatorUi {
                 )
                 .fill(egui::Color32::from_rgb(148, 96, 24));
                 if ui
-                    .add_enabled(!self.is_loading, btn_adhoc.min_size(egui::vec2(138.0, 30.0)))
+                    .add_enabled(!self.is_loading, btn_adhoc.min_size(egui::vec2(134.0, 28.0)))
                     .on_hover_text("臨時拖曳框選任何區塊並翻譯，不覆蓋固定範圍（快捷鍵 Alt+Q）")
                     .clicked()
                 {
@@ -415,7 +565,7 @@ impl TranslatorUi {
                 }
             });
 
-            // 第二排：設定固定範圍、歷史翻頁、鎖定與離開
+            // 第三排：設定固定範圍、歷史翻頁、鎖定與清除
             ui.horizontal_wrapped(|ui| {
                 let s1_tip = match self.cfg.slot1_rect {
                     Some([_, _, w, h]) => format!("重設範圍 1（目前 {}×{}）", w, h),
@@ -441,7 +591,6 @@ impl TranslatorUi {
                     self.start_select(SelectMode::SetSlot2);
                 }
 
-                // 歷史譯文切換
                 let hist_len = self.history.len();
                 let cur_idx = self.history_idx.unwrap_or(0);
                 if ui
@@ -481,20 +630,30 @@ impl TranslatorUi {
 
                 if ui.button("清除").clicked() {
                     self.display_text.clear();
+                    self.last_raw_jp.clear();
                 }
             });
+
+            // 記憶體日文原文預覽（方便確認位址正確與對照原文）
+            if self.show_raw_jp && !self.last_raw_jp.is_empty() {
+                ui.label(
+                    egui::RichText::new(format!("原文：{}", self.last_raw_jp))
+                        .size(13.5)
+                        .color(egui::Color32::from_rgb(170, 195, 220)),
+                );
+            }
 
             // 譯文顯示區（可捲動與滑鼠選取複製）
             egui::ScrollArea::vertical()
                 .id_source("wp8_translator_scroll")
-                .max_height(320.0)
+                .max_height(300.0)
                 .show(ui, |ui| {
                     ui.add(
                         egui::TextEdit::multiline(&mut self.display_text)
                             .hint_text(
-                                "1. 先點「設範圍1」框選底部對話框\n2. 遊戲中按 Alt+1 即可隨時翻譯對話\n3. 遇到臨時選單按 Alt+Q 拖曳即翻（不覆蓋固定範圍）",
+                                "1. 勾選「自動翻對話」或點「讀記憶體翻」可直接翻譯遊戲對話（免截圖）\n2. 選單／能力畫面可按 Alt+Q 臨時框選或設範圍1/2 截圖翻譯",
                             )
-                            .desired_rows(7)
+                            .desired_rows(6)
                             .desired_width(f32::INFINITY),
                     );
                 });
@@ -525,9 +684,15 @@ impl TranslatorUi {
                         .map(|[_, _, w, h]| format!("範圍2:{}×{}", w, h))
                         .unwrap_or_else(|| "範圍2:未設".to_string());
                     ui.label(
-                        egui::RichText::new(format!("{} | {} | {}", s1, s2, self.cfg.model))
-                            .size(12.5)
-                            .color(egui::Color32::GRAY),
+                        egui::RichText::new(format!(
+                            "{} | {} | 快取:{} | {}",
+                            s1,
+                            s2,
+                            self.text_cache.len(),
+                            self.cfg.model
+                        ))
+                        .size(12.5)
+                        .color(egui::Color32::GRAY),
                     );
                 }
             });
