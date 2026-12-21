@@ -249,7 +249,7 @@ impl Default for Wp8TranslatorApp {
             }
         };
 
-        let mut horse_ui = horse_ui::HorseViewerUi::default();
+        let mut horse_ui = horse_ui::HorseViewerUi::new(&cfg);
         horse_ui.refresh();
 
         Self {

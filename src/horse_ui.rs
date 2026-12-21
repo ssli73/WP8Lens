@@ -1,3 +1,4 @@
+use crate::config::{AppConfig, save_horse_filters};
 use crate::wp8_data::{
     DominanceStats, HorseCategory, HorseRow, Wp8Snapshot, growth_power_zh, growth_type_zh,
     read_wp8_snapshot, running_style_zh, sub_grade, temperament_zh, turf_label_zh,
@@ -56,6 +57,15 @@ impl Default for HorseViewerUi {
 }
 
 impl HorseViewerUi {
+    pub fn new(cfg: &AppConfig) -> Self {
+        Self {
+            only_player: cfg.only_player,
+            only_current_char: cfg.only_current_char,
+            hide_retired: cfg.hide_retired,
+            ..Self::default()
+        }
+    }
+
     pub fn refresh(&mut self) {
         #[cfg(target_os = "windows")]
         match read_wp8_snapshot(self.version) {
@@ -147,9 +157,16 @@ impl HorseViewerUi {
 
             // 第二排：篩選與搜尋
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.only_player, "只看自家馬");
-                ui.checkbox(&mut self.only_current_char, "只看畫面中馬匹");
-                ui.checkbox(&mut self.hide_retired, "隱藏引退");
+                let mut filter_changed = false;
+                filter_changed |= ui.checkbox(&mut self.only_player, "只看自家馬").changed();
+                filter_changed |= ui
+                    .checkbox(&mut self.only_current_char, "只看畫面中馬匹")
+                    .changed();
+                filter_changed |= ui.checkbox(&mut self.hide_retired, "隱藏引退").changed();
+                if filter_changed {
+                    save_horse_filters(self.only_player, self.only_current_char, self.hide_retired);
+                }
+
                 ui.separator();
                 ui.label("搜尋：");
                 ui.add(
