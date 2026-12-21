@@ -3,7 +3,10 @@
 mod capture;
 mod config;
 mod gemini;
+mod horse_ui;
 mod ui;
+mod wp8_data;
+mod wp8_mem;
 
 use eframe::egui;
 use ui::{SelectMode, TranslatorUi};
@@ -30,6 +33,8 @@ const ERROR_ALREADY_EXISTS: u32 = 183;
 const VK_KEY_1: i32 = 0x31;
 #[cfg(target_os = "windows")]
 const VK_KEY_2: i32 = 0x32;
+#[cfg(target_os = "windows")]
+const VK_KEY_H: i32 = 0x48;
 #[cfg(target_os = "windows")]
 const VK_KEY_Q: i32 = 0x51;
 #[cfg(target_os = "windows")]
@@ -199,11 +204,14 @@ struct HitTestState {
     pending_slot1: bool,
     pending_slot2: bool,
     pending_adhoc: bool,
+    pending_toggle_horse: bool,
 }
 
 struct Wp8TranslatorApp {
     ui: TranslatorUi,
+    horse_ui: horse_ui::HorseViewerUi,
     show_window: bool,
+    show_horse_viewer: bool,
     prev_selecting: bool,
     window_pos: egui::Pos2,
     last_rect: Option<egui::Rect>,
@@ -242,7 +250,9 @@ impl Default for Wp8TranslatorApp {
 
         Self {
             ui: TranslatorUi::new(cfg),
+            horse_ui: horse_ui::HorseViewerUi::default(),
             show_window: true,
+            show_horse_viewer: false,
             prev_selecting: false,
             window_pos: egui::pos2(80.0, 80.0),
             last_rect: None,
@@ -267,6 +277,7 @@ impl Default for Wp8TranslatorApp {
                 pending_slot1: false,
                 pending_slot2: false,
                 pending_adhoc: false,
+                pending_toggle_horse: false,
             })),
             #[cfg(target_os = "windows")]
             hit_test_started: false,
@@ -388,19 +399,20 @@ impl eframe::App for Wp8TranslatorApp {
         // 處理全域快捷鍵（僅在前景為 WP8_2018.exe 或本翻譯器時生效）
         #[cfg(target_os = "windows")]
         {
-            let (hk_toggle, hk_s1, hk_s2, hk_adhoc) = if let Ok(mut s) = self.hit_test_state.lock()
-            {
-                (
-                    std::mem::take(&mut s.pending_toggle),
-                    std::mem::take(&mut s.pending_slot1),
-                    std::mem::take(&mut s.pending_slot2),
-                    std::mem::take(&mut s.pending_adhoc),
-                )
-            } else {
-                (false, false, false, false)
-            };
+            let (hk_toggle, hk_s1, hk_s2, hk_adhoc, hk_horse) =
+                if let Ok(mut s) = self.hit_test_state.lock() {
+                    (
+                        std::mem::take(&mut s.pending_toggle),
+                        std::mem::take(&mut s.pending_slot1),
+                        std::mem::take(&mut s.pending_slot2),
+                        std::mem::take(&mut s.pending_adhoc),
+                        std::mem::take(&mut s.pending_toggle_horse),
+                    )
+                } else {
+                    (false, false, false, false, false)
+                };
 
-            if hk_toggle || hk_s1 || hk_s2 || hk_adhoc {
+            if hk_toggle || hk_s1 || hk_s2 || hk_adhoc || hk_horse {
                 let fg_hwnd = unsafe { GetForegroundWindow() } as usize;
                 let is_allowed_fg = (overlay_hwnd != 0 && fg_hwnd == overlay_hwnd)
                     || capture::is_wp8_foreground(fg_hwnd, &mut self.cached_wp8_pid);
@@ -424,6 +436,12 @@ impl eframe::App for Wp8TranslatorApp {
                         self.show_window = true;
                         self.ui.start_select(SelectMode::AdHoc);
                     }
+                    if hk_horse {
+                        self.show_horse_viewer = !self.show_horse_viewer;
+                        if self.show_horse_viewer {
+                            self.horse_ui.refresh();
+                        }
+                    }
                 }
             }
         }
@@ -432,6 +450,7 @@ impl eframe::App for Wp8TranslatorApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(egui::Color32::TRANSPARENT))
             .show(ctx, |_ui| {
+                // 1. 翻譯助手視窗與全螢幕框選遮罩
                 if let Some(rect) = self.ui.show(ctx, &mut self.show_window, self.window_pos) {
                     if !self.ui.is_selecting() && rect.width() > 20.0 && rect.height() > 20.0 {
                         if let Some(prev) = self.last_rect {
@@ -443,6 +462,22 @@ impl eframe::App for Wp8TranslatorApp {
                         self.window_pos = rect.min;
                     }
                     interactive_rects.push(rect);
+                }
+
+                // 2. 記憶體看馬器視窗（框選翻譯範圍時暫時隱藏，避免擋住畫面）
+                if !self.ui.is_selecting() {
+                    let horse_default_pos = egui::pos2(
+                        self.window_pos.x,
+                        (self.window_pos.y + 360.0).min((screen_rect.height() - 120.0).max(0.0)),
+                    );
+                    if let Some(rect) = self.horse_ui.show(
+                        ctx,
+                        &mut self.show_horse_viewer,
+                        self.ui.cfg.lock_window,
+                        horse_default_pos,
+                    ) {
+                        interactive_rects.push(rect);
+                    }
                 }
             });
 
@@ -564,6 +599,7 @@ fn run_hit_test_loop(hwnd_addr: usize, shared: Arc<Mutex<HitTestState>>, ctx: eg
     let mut prev_1 = false;
     let mut prev_2 = false;
     let mut prev_q = false;
+    let mut prev_h = false;
     let mut last_trigger: Option<std::time::Instant> = None;
 
     unsafe { timeBeginPeriod(1) };
@@ -589,6 +625,7 @@ fn run_hit_test_loop(hwnd_addr: usize, shared: Arc<Mutex<HitTestState>>, ctx: eg
             let k1_down = (GetAsyncKeyState(VK_KEY_1) as u16 & 0x8000) != 0;
             let k2_down = (GetAsyncKeyState(VK_KEY_2) as u16 & 0x8000) != 0;
             let q_down = (GetAsyncKeyState(VK_KEY_Q) as u16 & 0x8000) != 0;
+            let h_down = (GetAsyncKeyState(VK_KEY_H) as u16 & 0x8000) != 0;
 
             let now = std::time::Instant::now();
             let cooled = last_trigger.map_or(true, |t| {
@@ -610,6 +647,9 @@ fn run_hit_test_loop(hwnd_addr: usize, shared: Arc<Mutex<HitTestState>>, ctx: eg
                     } else if q_down && !prev_q {
                         s.pending_adhoc = true;
                         fired = true;
+                    } else if h_down && !prev_h {
+                        s.pending_toggle_horse = true;
+                        fired = true;
                     }
                 }
                 if fired {
@@ -622,6 +662,7 @@ fn run_hit_test_loop(hwnd_addr: usize, shared: Arc<Mutex<HitTestState>>, ctx: eg
             prev_1 = k1_down;
             prev_2 = k2_down;
             prev_q = q_down;
+            prev_h = h_down;
 
             let mut pt = winapi::shared::windef::POINT { x: 0, y: 0 };
             let (pointer_in_overlay, force_interactive) = if GetCursorPos(&mut pt) != 0 {

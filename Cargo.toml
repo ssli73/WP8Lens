@@ -1,6 +1,6 @@
 [package]
 name = "WP8Lens"
-version = "0.1.0"
+version = "0.0.2"
 edition = "2024"
 
 [dependencies]
@@ -10,7 +10,7 @@ rust-ini = "0.21"
 ureq = "2"
 serde_json = "1"
 base64 = "0.22"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3", features = [
@@ -20,7 +20,13 @@ winapi = { version = "0.3", features = [
     "handleapi",
     "minwindef",
     "windef",
+    "processthreadsapi",
+    "memoryapi",
+    "winnt",
 ] }
+
+[build-dependencies]
+winres = "0.1"
 
 [profile.release]
 opt-level = "s"
