@@ -6,6 +6,7 @@ mod gemini;
 mod horse_ui;
 mod ui;
 mod wp8_breeding;
+mod wp8_cycle;
 mod wp8_data;
 mod wp8_mem;
 mod wp8_races;
@@ -218,6 +219,11 @@ struct Wp8TranslatorApp {
     last_rect: Option<egui::Rect>,
     horse_pos: egui::Pos2,
     last_rect_horse: Option<egui::Rect>,
+    cycle_ui: wp8_cycle::Cycle8Ui,
+    show_cycle_window: bool,
+    cycle_pos: egui::Pos2,
+    last_rect_cycle: Option<egui::Rect>,
+    last_cycle_sync_rev: u64,
     positions_dirty: bool,
     positions_initialized: bool,
     layout_wait_frames: u8,
@@ -254,15 +260,26 @@ impl Default for Wp8TranslatorApp {
         let mut horse_ui = horse_ui::HorseViewerUi::new(&cfg);
         horse_ui.refresh();
 
+        let mut cycle_ui = wp8_cycle::Cycle8Ui::default();
+        let last_cycle_sync_rev = horse_ui.snapshot_rev();
+        if let Some(snap) = horse_ui.snapshot() {
+            cycle_ui.sync_with_snapshot(snap);
+        }
+
         Self {
             ui: TranslatorUi::new(cfg),
             horse_ui,
-            show_window: false, // 預設隱藏，按 Alt+T 或看馬器上方按鈕才叫出翻譯助手
+            cycle_ui,
+            show_window: false,
+            show_cycle_window: false,
             prev_selecting: false,
             window_pos: egui::pos2(80.0, 80.0),
             last_rect: None,
             horse_pos: egui::pos2(60.0, 60.0),
             last_rect_horse: None,
+            cycle_pos: egui::pos2(110.0, 90.0),
+            last_rect_cycle: None,
+            last_cycle_sync_rev,
             positions_dirty: false,
             positions_initialized: false,
             layout_wait_frames: 0,
@@ -302,9 +319,14 @@ impl Wp8TranslatorApp {
             .last_rect_horse
             .map(|r| r.min)
             .unwrap_or(self.horse_pos);
+        let cycle_pos = self
+            .last_rect_cycle
+            .map(|r| r.min)
+            .unwrap_or(self.cycle_pos);
         config::save_window_positions(
             [tr_pos.x + origin_x, tr_pos.y + origin_y],
             [horse_pos.x + origin_x, horse_pos.y + origin_y],
+            [cycle_pos.x + origin_x, cycle_pos.y + origin_y],
         );
     }
 }
@@ -413,6 +435,11 @@ impl eframe::App for Wp8TranslatorApp {
                 (saved_horse[0] - origin_x).clamp(0.0, max_x),
                 (saved_horse[1] - origin_y).clamp(0.0, max_y),
             );
+            let saved_cycle = self.ui.cfg.cycle_window_pos.unwrap_or([110.0, 90.0]);
+            self.cycle_pos = egui::pos2(
+                (saved_cycle[0] - origin_x).clamp(0.0, max_x),
+                (saved_cycle[1] - origin_y).clamp(0.0, max_y),
+            );
             self.positions_initialized = true;
         }
 
@@ -486,6 +513,7 @@ impl eframe::App for Wp8TranslatorApp {
                     if let Some(rect) = self.horse_ui.show(
                         ctx,
                         &mut self.show_window,
+                        &mut self.show_cycle_window,
                         self.ui.cfg.lock_window,
                         self.horse_pos,
                     ) {
@@ -497,6 +525,35 @@ impl eframe::App for Wp8TranslatorApp {
                             }
                             self.last_rect_horse = Some(rect);
                             self.horse_pos = rect.min;
+                        }
+                        interactive_rects.push(rect);
+                    }
+
+                    // 只要看馬器重新讀取記憶體，就自動同步預備種公馬轉正狀態
+                    let cur_rev = self.horse_ui.snapshot_rev();
+                    if cur_rev != self.last_cycle_sync_rev {
+                        self.last_cycle_sync_rev = cur_rev;
+                        if let Some(snap) = self.horse_ui.snapshot() {
+                            self.cycle_ui.sync_with_snapshot(snap);
+                        }
+                    }
+
+                    // 3. 八系循環獨立規劃視窗
+                    if let Some(rect) = self.cycle_ui.show(
+                        ctx,
+                        &mut self.show_cycle_window,
+                        self.horse_ui.snapshot(),
+                        self.ui.cfg.lock_window,
+                        self.cycle_pos,
+                    ) {
+                        if rect.width() > 20.0 && rect.height() > 20.0 {
+                            if let Some(prev) = self.last_rect_cycle {
+                                if (rect.min - prev.min).length_sq() > 0.25 {
+                                    self.positions_dirty = true;
+                                }
+                            }
+                            self.last_rect_cycle = Some(rect);
+                            self.cycle_pos = rect.min;
                         }
                         interactive_rects.push(rect);
                     }

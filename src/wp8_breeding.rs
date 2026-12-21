@@ -12,6 +12,17 @@ pub struct BreedingItem {
 }
 
 #[derive(Clone)]
+pub struct PairEval {
+    pub explosion: i32,
+    pub risk: i32,
+    pub is_outbreed: bool,
+    pub gen3_parent_count: usize, // 3代前8頭含幾種不同親系統（8 = 完整 8 血活）
+    pub summary: String,
+    pub items: Vec<BreedingItem>,
+    pub inbreeds: Vec<String>,
+}
+
+#[derive(Clone)]
 pub struct BreedingResult {
     pub partner_id: u32,
     pub partner_name: String,
@@ -76,7 +87,11 @@ impl PedNode {
     }
 }
 
-fn build_pedigree(snap: &Wp8Snapshot, sire_blood: u32, dam_blood: u32) -> [PedNode; 32] {
+fn build_pedigree_for_rows(
+    snap: &Wp8Snapshot,
+    sire: &HorseRow,
+    dam: &HorseRow,
+) -> Option<[PedNode; 32]> {
     let mut tree = [PedNode::default(); 32];
 
     let fill_node = |bn: u32| -> PedNode {
@@ -97,7 +112,35 @@ fn build_pedigree(snap: &Wp8Snapshot, sire_blood: u32, dam_blood: u32) -> [PedNo
         }
     };
 
-    tree[2] = fill_node(sire_blood);
+    // 父方：若為正式種公馬直接用 blood_num；若為未退役預備種公馬則直接以父母血統展開 4 代樹
+    if let Some(sb) = sire.blood_num {
+        tree[2] = fill_node(sb);
+    } else if sire.father_blood_num.is_some() || sire.mother_blood_num.is_some() {
+        let sub_line = sire.sub_line_id.unwrap_or(NULL_FAMILY_LINE_NUM);
+        let (parent_line, attr) = snap
+            .family_line(sub_line)
+            .map(|l| (l.root_parent_num, l.attr))
+            .unwrap_or((sire.root_parent_line_id.unwrap_or(NULL_FAMILY_LINE_NUM), 0));
+        tree[2] = PedNode {
+            blood_num: NULL_BLOOD_NUM,
+            sub_line,
+            parent_line,
+            attr,
+            factor_left: 9,
+            factor_right: 9,
+        };
+        if let Some(fb) = sire.father_blood_num {
+            tree[4] = fill_node(fb);
+        }
+        if let Some(mb) = sire.mother_blood_num {
+            tree[5] = fill_node(mb);
+        }
+    } else {
+        return None;
+    }
+
+    // 母方
+    let dam_blood = dam.blood_num?;
     tree[3] = fill_node(dam_blood);
 
     for i in 2..=15 {
@@ -107,7 +150,7 @@ fn build_pedigree(snap: &Wp8Snapshot, sire_blood: u32, dam_blood: u32) -> [PedNo
             tree[i * 2 + 1] = fill_node(b.mother_num);
         }
     }
-    tree
+    Some(tree)
 }
 
 fn mark_subtree(covered: &mut [bool; 32], idx: usize) {
@@ -131,14 +174,8 @@ fn inbreed_risk(g1: u32, g2: u32) -> i32 {
     }
 }
 
-fn evaluate_pair(
-    snap: &Wp8Snapshot,
-    sire: &HorseRow,
-    dam: &HorseRow,
-) -> Option<(i32, i32, bool, Vec<BreedingItem>, Vec<String>)> {
-    let sire_blood = sire.blood_num?;
-    let dam_blood = dam.blood_num?;
-    let tree = build_pedigree(snap, sire_blood, dam_blood);
+pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -> Option<PairEval> {
+    let tree = build_pedigree_for_rows(snap, sire, dam)?;
 
     let mut items: Vec<BreedingItem> = Vec::new();
     let mut inbreeds: Vec<String> = Vec::new();
@@ -677,8 +714,17 @@ fn evaluate_pair(
 
     let total_explosion: i32 = items.iter().map(|it| it.points).sum();
     let total_risk: i32 = items.iter().map(|it| it.risk).sum();
+    let summary = build_summary(&items);
 
-    Some((total_explosion, total_risk, is_outbreed, items, inbreeds))
+    Some(PairEval {
+        explosion: total_explosion,
+        risk: total_risk,
+        is_outbreed,
+        gen3_parent_count: gen3_parent_cnt,
+        summary,
+        items,
+        inbreeds,
+    })
 }
 
 /// 對指定種公馬或繁殖母馬執行全場異性一對多配種模擬，預設依總爆發力降冪排序
@@ -688,10 +734,7 @@ pub fn simulate_for_horse(snap: &Wp8Snapshot, base: &HorseRow) -> Vec<BreedingRe
     match base.category {
         HorseCategory::Dam => {
             for sire in &snap.sire_horses {
-                if let Some((explosion, risk, is_outbreed, items, inbreeds)) =
-                    evaluate_pair(snap, sire, base)
-                {
-                    let summary = build_summary(&items);
+                if let Some(ev) = evaluate_pair_full(snap, sire, base) {
                     results.push(BreedingResult {
                         partner_id: sire.id,
                         partner_name: sire.name.clone(),
@@ -709,22 +752,19 @@ pub fn simulate_for_horse(snap: &Wp8Snapshot, base: &HorseRow) -> Vec<BreedingRe
                         partner_is_dmatch: sire.is_dmatch_winner,
                         partner_keiro: sire.abl.keiro_label_zh(),
                         partner_breeding_tag: sire.breeding_tag,
-                        explosion,
-                        risk,
-                        is_outbreed,
-                        summary,
-                        items,
-                        inbreeds,
+                        explosion: ev.explosion,
+                        risk: ev.risk,
+                        is_outbreed: ev.is_outbreed,
+                        summary: ev.summary,
+                        items: ev.items,
+                        inbreeds: ev.inbreeds,
                     });
                 }
             }
         }
         HorseCategory::Sire => {
             for dam in &snap.dam_horses {
-                if let Some((explosion, risk, is_outbreed, items, inbreeds)) =
-                    evaluate_pair(snap, base, dam)
-                {
-                    let summary = build_summary(&items);
+                if let Some(ev) = evaluate_pair_full(snap, base, dam) {
                     results.push(BreedingResult {
                         partner_id: dam.id,
                         partner_name: dam.name.clone(),
@@ -742,12 +782,12 @@ pub fn simulate_for_horse(snap: &Wp8Snapshot, base: &HorseRow) -> Vec<BreedingRe
                         partner_is_dmatch: dam.is_dmatch_winner,
                         partner_keiro: dam.abl.keiro_label_zh(),
                         partner_breeding_tag: dam.breeding_tag,
-                        explosion,
-                        risk,
-                        is_outbreed,
-                        summary,
-                        items,
-                        inbreeds,
+                        explosion: ev.explosion,
+                        risk: ev.risk,
+                        is_outbreed: ev.is_outbreed,
+                        summary: ev.summary,
+                        items: ev.items,
+                        inbreeds: ev.inbreeds,
                     });
                 }
             }

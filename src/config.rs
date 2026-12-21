@@ -15,6 +15,7 @@ pub struct AppConfig {
     pub lock_window: bool,
     pub window_pos: Option<[f32; 2]>,
     pub horse_window_pos: Option<[f32; 2]>,
+    pub cycle_window_pos: Option<[f32; 2]>,
     pub only_player: bool,
     pub only_current_char: bool,
     pub hide_retired: bool,
@@ -30,6 +31,7 @@ impl Default for AppConfig {
             lock_window: false,
             window_pos: None,
             horse_window_pos: None,
+            cycle_window_pos: None,
             only_player: true,
             only_current_char: false,
             hide_retired: true,
@@ -99,6 +101,7 @@ pub fn load_config() -> AppConfig {
     if let Some(sec) = conf.section(Some("FLOAT_LOC")) {
         cfg.window_pos = parse_pos(sec.get("TranslatorLoc"));
         cfg.horse_window_pos = parse_pos(sec.get("HorseViewerLoc"));
+        cfg.cycle_window_pos = parse_pos(sec.get("Cycle8Loc"));
     }
 
     if let Some(sec) = conf.section(Some("HORSE_VIEWER")) {
@@ -133,14 +136,15 @@ pub fn save_lock_window(locked: bool) {
     let _ = conf.write_to_file(CONFIG_FILE);
 }
 
-pub fn save_window_positions(translator: [f32; 2], horse: [f32; 2]) {
+pub fn save_window_positions(translator: [f32; 2], horse: [f32; 2], cycle: [f32; 2]) {
     let mut conf = Ini::load_from_file(CONFIG_FILE).unwrap_or_else(|_| Ini::new());
     conf.with_section(Some("FLOAT_LOC"))
         .set(
             "TranslatorLoc",
             format!("{:.0},{:.0}", translator[0], translator[1]),
         )
-        .set("HorseViewerLoc", format!("{:.0},{:.0}", horse[0], horse[1]));
+        .set("HorseViewerLoc", format!("{:.0},{:.0}", horse[0], horse[1]))
+        .set("Cycle8Loc", format!("{:.0},{:.0}", cycle[0], cycle[1]));
     let _ = conf.write_to_file(CONFIG_FILE);
 }
 

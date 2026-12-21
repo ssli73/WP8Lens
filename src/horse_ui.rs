@@ -61,6 +61,7 @@ pub struct HorseViewerUi {
     dominance_cache: Option<DominanceStats>,
     snapshot: Option<Wp8Snapshot>,
     status: String,
+    snapshot_rev: u64,
 
     // 重要比賽篩選狀態（3冠・シリーズ一覧 / 世界頂上決戦）
     race_filter_mode: RaceFilterMode,
@@ -106,6 +107,7 @@ impl Default for HorseViewerUi {
             dominance_cache: None,
             snapshot: None,
             status: "按「讀取記憶體」同步遊戲內馬匹資料".to_string(),
+            snapshot_rev: 0,
             race_filter_mode: RaceFilterMode::None,
             series_group: SeriesGroup::Japan,
             selected_series_idx: 0,
@@ -159,11 +161,20 @@ impl HorseViewerUi {
                 if let Some(base) = self.breeding_base.clone() {
                     self.open_breeding_sim(&base);
                 }
+                self.snapshot_rev = self.snapshot_rev.wrapping_add(1);
             }
             Err(e) => {
                 self.status = format!("讀取失敗：{}", e);
             }
         }
+    }
+
+    pub fn snapshot(&self) -> Option<&Wp8Snapshot> {
+        self.snapshot.as_ref()
+    }
+
+    pub fn snapshot_rev(&self) -> u64 {
+        self.snapshot_rev
     }
 
     fn open_breeding_sim(&mut self, base: &HorseRow) {
@@ -536,6 +547,7 @@ impl HorseViewerUi {
         &mut self,
         ctx: &egui::Context,
         show_translator: &mut bool,
+        show_cycle: &mut bool,
         locked: bool,
         default_pos: egui::Pos2,
     ) -> Option<egui::Rect> {
@@ -644,6 +656,24 @@ impl HorseViewerUi {
                     } else {
                         RaceFilterMode::Summit
                     };
+                }
+
+                let btn_cycle = egui::Button::new(
+                    egui::RichText::new(if *show_cycle { "8系循環：開" } else { "8系循環" })
+                        .color(egui::Color32::WHITE)
+                        .strong(),
+                )
+                .fill(if *show_cycle {
+                    egui::Color32::from_rgb(20, 145, 130)
+                } else {
+                    egui::Color32::from_rgb(70, 70, 78)
+                });
+                if ui
+                    .add(btn_cycle)
+                    .on_hover_text("開啟／隱藏 8 系循環獨立規劃視窗")
+                    .clicked()
+                {
+                    *show_cycle = !*show_cycle;
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

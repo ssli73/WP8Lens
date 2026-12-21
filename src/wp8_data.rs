@@ -78,6 +78,21 @@ fn area_from_bokuzyou(bokuzyou: u32) -> usize {
     }
 }
 
+pub fn is_player_farm(bokuzyou: u32) -> bool {
+    matches!(bokuzyou, 30 | 31 | 33 | 34)
+}
+
+pub fn farm_label_zh(bokuzyou: u32) -> String {
+    match bokuzyou {
+        30 => "日本自家".to_string(),
+        31 => "日本分場".to_string(),
+        32 => "俱樂部".to_string(),
+        33 => "美國自家".to_string(),
+        34 => "歐洲自家".to_string(),
+        n => format!("他牧場(#{})", n),
+    }
+}
+
 pub fn area_label_zh(area: usize) -> &'static str {
     match area {
         0 => "日本",
@@ -369,6 +384,10 @@ pub enum HorseCategory {
 pub struct HorseRow {
     pub id: u32,
     pub blood_num: Option<u32>,
+    pub father_blood_num: Option<u32>,
+    pub mother_blood_num: Option<u32>,
+    pub sub_line_id: Option<u32>,
+    pub root_parent_line_id: Option<u32>,
     pub category: HorseCategory,
     pub name: String,
     pub father_name: String,
@@ -445,6 +464,56 @@ impl Wp8Snapshot {
         }
         self.family_line(sire_line)
             .is_some_and(|l| l.nicks.contains(&partner_line))
+    }
+
+    /// 回傳目前遊戲內所有已確立的親系統清單 (line_id, 顯示名稱)，依現役種公馬總數降冪排序
+    pub fn parent_family_lines(&self) -> Vec<(u32, String)> {
+        let mut list: Vec<(u32, u32, String)> = self
+            .family_lines
+            .iter()
+            .filter(|fl| !fl.name.is_empty() && fl.parent_line_num == fl.id)
+            .map(|fl| {
+                let total_sires: u32 = self
+                    .family_lines
+                    .iter()
+                    .filter(|sub| sub.root_parent_num == fl.id)
+                    .map(|sub| sub.sire_count[0] + sub.sire_count[1] + sub.sire_count[2])
+                    .sum();
+                let attr = fl.attr_label_zh();
+                let label = if attr.is_empty() {
+                    format!("{}系", fl.name)
+                } else {
+                    format!("{}系({})", fl.name, attr)
+                };
+                (fl.id, total_sires, label)
+            })
+            .collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        list.into_iter().map(|(id, _, label)| (id, label)).collect()
+    }
+
+    pub fn parent_line_display_name(&self, line_id: u32) -> String {
+        self.family_line(line_id)
+            .map(|fl| format!("{}系", fl.name))
+            .unwrap_or_else(|| format!("系統#{}", line_id))
+    }
+
+    pub fn root_parent_of_blood(&self, blood_num: u32) -> Option<u32> {
+        let b = self.blood_entry(blood_num)?;
+        self.family_line(b.family_line_num)
+            .map(|fl| fl.root_parent_num)
+    }
+
+    /// 取得任意馬匹（含正式種馬與未退役現役／幼駒）的 2 代前 4 頭親系統編號 [父父, 父母, 母父, 母母]
+    pub fn grandparent_root_lines(&self, h: &HorseRow) -> [Option<u32>; 4] {
+        let f_entry = h.father_blood_num.and_then(|bn| self.blood_entry(bn));
+        let m_entry = h.mother_blood_num.and_then(|bn| self.blood_entry(bn));
+        [
+            f_entry.and_then(|b| self.root_parent_of_blood(b.father_num)),
+            f_entry.and_then(|b| self.root_parent_of_blood(b.mother_num)),
+            m_entry.and_then(|b| self.root_parent_of_blood(b.father_num)),
+            m_entry.and_then(|b| self.root_parent_of_blood(b.mother_num)),
+        ]
     }
 
     /// 判斷 start_blood_num 自身或父系 5 代內是否包含 target_blood_num
@@ -1110,6 +1179,18 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
         (sub_name, parent_name)
     };
 
+    let lookup_line_ids =
+        |lines: &[FamilyLineEntry], line_num: u32| -> (Option<u32>, Option<u32>) {
+            if line_num >= NULL_FAMILY_LINE_NUM {
+                return (None, None);
+            }
+            lines
+                .get(line_num as usize)
+                .filter(|fl| !fl.name.is_empty())
+                .map(|fl| (Some(fl.id), Some(fl.root_parent_num)))
+                .unwrap_or((None, None))
+        };
+
     // 3. 讀取種公馬與繁殖母馬
     let sire_raw = reader.read_table(addr.sire_table)?;
     let mut sire_blood_ids = Vec::with_capacity(addr.sire_table.rec_count);
@@ -1166,16 +1247,22 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
         let breeding_tag = abl.special_breeding_tag();
         let (family_line_name, parent_line_name) =
             lookup_line_names(&family_lines, blood.family_line_num);
+        let (sub_line_id, root_parent_line_id) =
+            lookup_line_ids(&family_lines, blood.family_line_num);
         let factors_text = format_factors_zh(blood.factor_left, blood.factor_right);
 
         sire_horses.push(HorseRow {
             id: i as u32,
             blood_num: Some(blood_num),
+            father_blood_num: (blood.father_num != NULL_BLOOD_NUM).then_some(blood.father_num),
+            mother_blood_num: (blood.mother_num != NULL_BLOOD_NUM).then_some(blood.mother_num),
+            sub_line_id,
+            root_parent_line_id,
             category: HorseCategory::Sire,
             name,
             father_name: lookup_blood_name(blood.father_num, true),
             mother_name: lookup_blood_name(blood.mother_num, true),
-            is_player_owned: abl.bokuzyou == 0 || abl.bokuzyou == 33 || abl.bokuzyou == 34,
+            is_player_owned: is_player_farm(abl.bokuzyou),
             is_retired,
             age,
             gender_zh: "牡",
@@ -1258,16 +1345,22 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
         let breeding_tag = abl.special_breeding_tag();
         let (family_line_name, parent_line_name) =
             lookup_line_names(&family_lines, blood.family_line_num);
+        let (sub_line_id, root_parent_line_id) =
+            lookup_line_ids(&family_lines, blood.family_line_num);
         let factors_text = format_factors_zh(blood.factor_left, blood.factor_right);
 
         dam_horses.push(HorseRow {
             id: i as u32,
             blood_num: Some(blood_num),
+            father_blood_num: (blood.father_num != NULL_BLOOD_NUM).then_some(blood.father_num),
+            mother_blood_num: (blood.mother_num != NULL_BLOOD_NUM).then_some(blood.mother_num),
+            sub_line_id,
+            root_parent_line_id,
             category: HorseCategory::Dam,
             name,
             father_name: lookup_blood_name(blood.father_num, true),
             mother_name: lookup_blood_name(blood.mother_num, true),
-            is_player_owned: abl.bokuzyou == 0 || abl.bokuzyou == 33 || abl.bokuzyou == 34,
+            is_player_owned: is_player_farm(abl.bokuzyou),
             is_retired: intai != 0,
             age,
             gender_zh: "牝",
@@ -1350,6 +1443,10 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             .get(father_blood_num as usize)
             .map(|b| lookup_line_names(&family_lines, b.family_line_num))
             .unwrap_or_default();
+        let (sub_line_id, root_parent_line_id) = blood_entries
+            .get(father_blood_num as usize)
+            .map(|b| lookup_line_ids(&family_lines, b.family_line_num))
+            .unwrap_or((None, None));
 
         let mother_blood_num = dam_blood_ids
             .get(mother_num as usize)
@@ -1377,6 +1474,10 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
         race_horses.push(HorseRow {
             id: i as u32,
             blood_num: None,
+            father_blood_num: (father_blood_num != NULL_BLOOD_NUM).then_some(father_blood_num),
+            mother_blood_num: (mother_blood_num != NULL_BLOOD_NUM).then_some(mother_blood_num),
+            sub_line_id,
+            root_parent_line_id,
             category: HorseCategory::Race,
             name,
             father_name: lookup_sire_name(father_num),
@@ -1441,6 +1542,10 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             .get(father_blood_num as usize)
             .map(|b| lookup_line_names(&family_lines, b.family_line_num))
             .unwrap_or_default();
+        let (sub_line_id, root_parent_line_id) = blood_entries
+            .get(father_blood_num as usize)
+            .map(|b| lookup_line_ids(&family_lines, b.family_line_num))
+            .unwrap_or((None, None));
 
         let mother_blood_num = dam_blood_ids
             .get(mother_num as usize)
@@ -1471,11 +1576,15 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
         child_horses.push(HorseRow {
             id: i as u32,
             blood_num: None,
+            father_blood_num: (father_blood_num != NULL_BLOOD_NUM).then_some(father_blood_num),
+            mother_blood_num: (mother_blood_num != NULL_BLOOD_NUM).then_some(mother_blood_num),
+            sub_line_id,
+            root_parent_line_id,
             category: HorseCategory::Child,
             name,
             father_name: lookup_sire_name(father_num),
             mother_name,
-            is_player_owned: owner == PLAYER_OWNER_ID || abl.bokuzyou == 0,
+            is_player_owned: owner == PLAYER_OWNER_ID || is_player_farm(abl.bokuzyou),
             is_retired: false,
             age,
             gender_zh: if gender == 0 { "牡" } else { "牝" },
