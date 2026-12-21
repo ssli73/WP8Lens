@@ -62,7 +62,12 @@ impl VersionAddresses {
 
         Self {
             current_char_ptr: 0x00DC_5F9C + d_char,
-            text_buf_addr: 0x00DC_8A6C + d_char,
+            text_buf_addr: match ver {
+                GameVersion::V105 => 0x00DC_9B5C,
+                GameVersion::V104 => 0x00DC_8B4C,
+                GameVersion::V102 => 0x00DC_8B6C,
+                GameVersion::V101 => 0x00DC_8A6C,
+            },
             current_week_addr: 0x00E2_9FDC + d_time_sire_name,
             current_year_addr: 0x00E5_44E4 + d_time_sire_name,
             abl_table: TableSpec {

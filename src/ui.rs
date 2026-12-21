@@ -126,7 +126,7 @@ impl TranslatorUi {
         from_auto: bool,
     ) {
         let now = ctx.input(|i| i.time);
-        match read_wp8_dialogue_text(ver, self.cfg.text_addr_override) {
+        match read_wp8_dialogue_text(ver) {
             Ok(jp) => {
                 if jp.is_empty() {
                     if !from_auto {
@@ -634,7 +634,7 @@ impl TranslatorUi {
                 }
             });
 
-            // 記憶體日文原文預覽（方便確認位址正確與對照原文）
+            // 記憶體日文原文預覽
             if self.show_raw_jp && !self.last_raw_jp.is_empty() {
                 ui.label(
                     egui::RichText::new(format!("原文：{}", self.last_raw_jp))

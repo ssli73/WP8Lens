@@ -1727,11 +1727,8 @@ fn clean_wp8_dialogue_bytes(raw: &[u8]) -> Vec<u8> {
 
 /// 直接讀取遊戲記憶體內的即時對話文字（Shift-JIS 轉 UTF-8）
 #[cfg(target_os = "windows")]
-pub fn read_wp8_dialogue_text(
-    ver: GameVersion,
-    override_addr: Option<u32>,
-) -> Result<String, String> {
-    let addr = override_addr.unwrap_or_else(|| VersionAddresses::for_version(ver).text_buf_addr);
+pub fn read_wp8_dialogue_text(ver: GameVersion) -> Result<String, String> {
+    let addr = VersionAddresses::for_version(ver).text_buf_addr;
     let reader = ProcessReader::open_wp8()?;
     let raw = reader.read_bytes(addr, 512)?;
     let cleaned = clean_wp8_dialogue_bytes(&raw);
@@ -1742,9 +1739,6 @@ pub fn read_wp8_dialogue_text(
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn read_wp8_dialogue_text(
-    _ver: GameVersion,
-    _override_addr: Option<u32>,
-) -> Result<String, String> {
+pub fn read_wp8_dialogue_text(_ver: GameVersion) -> Result<String, String> {
     Err("記憶體讀取僅支援 Windows".to_string())
 }

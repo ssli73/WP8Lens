@@ -19,7 +19,6 @@ pub struct AppConfig {
     pub only_player: bool,
     pub only_current_char: bool,
     pub hide_retired: bool,
-    pub text_addr_override: Option<u32>,
 }
 
 impl Default for AppConfig {
@@ -36,7 +35,6 @@ impl Default for AppConfig {
             only_player: true,
             only_current_char: false,
             hide_retired: true,
-            text_addr_override: None,
         }
     }
 }
@@ -98,14 +96,6 @@ pub fn load_config() -> AppConfig {
 
     if let Some(sec) = conf.section(Some("SETTING")) {
         cfg.lock_window = sec.get("lockWindow").unwrap_or("0") == "1";
-        if let Some(raw) = sec.get("textAddr") {
-            let trimmed = raw.trim().trim_start_matches("0x").trim_start_matches("0X");
-            if let Ok(addr) = u32::from_str_radix(trimmed, 16) {
-                if addr >= 0x0010_0000 {
-                    cfg.text_addr_override = Some(addr);
-                }
-            }
-        }
     }
 
     if let Some(sec) = conf.section(Some("FLOAT_LOC")) {
