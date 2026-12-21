@@ -7,6 +7,7 @@ mod horse_ui;
 mod ui;
 mod wp8_data;
 mod wp8_mem;
+mod wp8_races;
 
 use eframe::egui;
 use ui::{SelectMode, TranslatorUi};
@@ -721,6 +722,19 @@ fn run_hit_test_loop(hwnd_addr: usize, shared: Arc<Mutex<HitTestState>>, ctx: eg
     unsafe { timeEndPeriod(1) };
 }
 
+fn load_app_icon() -> egui::IconData {
+    let icon_bytes = include_bytes!("../assets/favicon.ico");
+    let image = image::load_from_memory(icon_bytes)
+        .expect("無法載入 favicon.ico")
+        .into_rgba8();
+    let (width, height) = image.dimensions();
+    egui::IconData {
+        rgba: image.into_raw(),
+        width,
+        height,
+    }
+}
+
 fn main() -> Result<(), eframe::Error> {
     #[cfg(target_os = "windows")]
     let _single_instance = match SingleInstanceGuard::acquire() {
@@ -760,7 +774,8 @@ fn main() -> Result<(), eframe::Error> {
             .with_window_level(egui::WindowLevel::AlwaysOnTop)
             .with_inner_size(egui::vec2(init_w, init_h))
             .with_position(egui::pos2(init_x, init_y))
-            .with_active(true),
+            .with_active(true)
+            .with_icon(load_app_icon()),
         ..Default::default()
     };
 

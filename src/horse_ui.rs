@@ -5,6 +5,9 @@ use crate::wp8_data::{
     write_child_horse_lifespan, write_race_horse_status,
 };
 use crate::wp8_mem::GameVersion;
+use crate::wp8_races::{
+    SERIES_LIST, SUMMIT_EUROPE, SUMMIT_USA, SeriesGroup, matches_race, matches_series,
+};
 use eframe::egui;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -14,6 +17,19 @@ enum SortKey {
     SubTotal,
     Age,
     Lifespan,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RaceFilterMode {
+    None,
+    Series,
+    Summit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SummitRegion {
+    Europe,
+    Usa,
 }
 
 pub struct HorseViewerUi {
@@ -32,6 +48,16 @@ pub struct HorseViewerUi {
     dominance_cache: Option<DominanceStats>,
     snapshot: Option<Wp8Snapshot>,
     status: String,
+
+    // 重要比賽篩選狀態（3冠・シリーズ一覧 / 世界頂上決戦）
+    race_filter_mode: RaceFilterMode,
+    series_group: SeriesGroup,
+    selected_series_idx: usize,
+    selected_series_race_idx: Option<usize>,
+    summit_region: SummitRegion,
+    selected_summit_race_idx: usize,
+    filter_race_gender: bool,
+    filter_race_age: bool,
 }
 
 impl Default for HorseViewerUi {
@@ -52,6 +78,14 @@ impl Default for HorseViewerUi {
             dominance_cache: None,
             snapshot: None,
             status: "按「讀取記憶體」同步遊戲內馬匹資料".to_string(),
+            race_filter_mode: RaceFilterMode::None,
+            series_group: SeriesGroup::Japan,
+            selected_series_idx: 0,
+            selected_series_race_idx: None,
+            summit_region: SummitRegion::Europe,
+            selected_summit_race_idx: 0,
+            filter_race_gender: true,
+            filter_race_age: true,
         }
     }
 }
@@ -81,7 +115,7 @@ impl HorseViewerUi {
                     snap.dam_horses.len()
                 );
                 self.snapshot = Some(snap);
-                self.dominance_cache = None; // 下幀自動以新快照重算目前選中種公馬支配率
+                self.dominance_cache = None;
             }
             Err(e) => {
                 self.status = format!("讀取失敗：{}", e);
@@ -98,20 +132,24 @@ impl HorseViewerUi {
     ) -> Option<egui::Rect> {
         let mut win_open = true;
         let resp = egui::Window::new(
-            egui::RichText::new("WP8 2018 看馬器 (Alt+H 重讀 / Alt+T 翻譯)")
-                .size(15.5)
-                .strong(),
+            egui::RichText::new(concat!(
+                "WP8 2018 看馬器 (Alt+H 重讀 / Alt+T 翻譯) Ver. ",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .size(15.5)
+            .strong(),
         )
+
         .id(egui::Id::new("wp8_horse_viewer_window"))
         .open(&mut win_open)
         .collapsible(false)
         .resizable(true)
         .movable(!locked)
         .default_pos(default_pos)
-        .default_size(egui::vec2(920.0, 560.0))
-        .min_width(680.0)
+        .default_size(egui::vec2(960.0, 620.0))
+        .min_width(720.0)
         .show(ctx, |ui| {
-            // 第一排：版本選擇、讀取按鈕、分頁與翻譯助手開關按鈕
+            // 第一排：版本選擇、讀取按鈕、馬匹分頁、重要比賽選項與翻譯助手開關
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_source("wp8_ver_combo")
                     .selected_text(self.version.label())
@@ -136,6 +174,53 @@ impl HorseViewerUi {
                 ui.selectable_value(&mut self.category, HorseCategory::Child, "幼駒");
                 ui.selectable_value(&mut self.category, HorseCategory::Sire, "種公馬");
                 ui.selectable_value(&mut self.category, HorseCategory::Dam, "繁殖母馬");
+
+                ui.separator();
+                let series_active = self.race_filter_mode == RaceFilterMode::Series;
+                let btn_series = egui::Button::new(
+                    egui::RichText::new("3冠・シリーズ一覧")
+                        .color(egui::Color32::WHITE)
+                        .strong(),
+                )
+                .fill(if series_active {
+                    egui::Color32::from_rgb(185, 115, 20)
+                } else {
+                    egui::Color32::from_rgb(70, 70, 78)
+                });
+                if ui
+                    .add(btn_series)
+                    .on_hover_text("依 3冠與各系列賽道篩選符合距離適性(±200m)與場地的馬匹")
+                    .clicked()
+                {
+                    self.race_filter_mode = if series_active {
+                        RaceFilterMode::None
+                    } else {
+                        RaceFilterMode::Series
+                    };
+                }
+
+                let summit_active = self.race_filter_mode == RaceFilterMode::Summit;
+                let btn_summit = egui::Button::new(
+                    egui::RichText::new("世界頂上決戦")
+                        .color(egui::Color32::WHITE)
+                        .strong(),
+                )
+                .fill(if summit_active {
+                    egui::Color32::from_rgb(125, 65, 175)
+                } else {
+                    egui::Color32::from_rgb(70, 70, 78)
+                });
+                if ui
+                    .add(btn_summit)
+                    .on_hover_text("依世界頂上決戦（欧州／米国）各戰篩選符合距離適性(±200m)與場地的馬匹")
+                    .clicked()
+                {
+                    self.race_filter_mode = if summit_active {
+                        RaceFilterMode::None
+                    } else {
+                        RaceFilterMode::Summit
+                    };
+                }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (tr_label, tr_bg) = if *show_translator {
@@ -164,7 +249,11 @@ impl HorseViewerUi {
                     .changed();
                 filter_changed |= ui.checkbox(&mut self.hide_retired, "隱藏引退").changed();
                 if filter_changed {
-                    save_horse_filters(self.only_player, self.only_current_char, self.hide_retired);
+                    save_horse_filters(
+                        self.only_player,
+                        self.only_current_char,
+                        self.hide_retired,
+                    );
                 }
 
                 ui.separator();
@@ -203,12 +292,171 @@ impl HorseViewerUi {
                 }
             });
 
-            ui.label(
-                egui::RichText::new(&self.status)
-                    .size(13.0)
-                    .color(egui::Color32::from_rgb(150, 210, 255)),
-            );
-            ui.separator();
+            // 重要比賽篩選面板（點擊「3冠・シリーズ一覧」或「世界頂上決戦」時展開）
+            match self.race_filter_mode {
+                RaceFilterMode::Series => {
+                    egui::Frame::group(ui.style())
+                        .fill(egui::Color32::from_rgba_unmultiplied(45, 38, 22, 160))
+                        .show(ui, |ui| {
+                            // 地區 / 類別列
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    egui::RichText::new("3冠・シリーズ一覧：")
+                                        .color(egui::Color32::from_rgb(255, 215, 110))
+                                        .strong(),
+                                );
+                                for g in SeriesGroup::ALL {
+                                    if ui
+                                        .selectable_label(self.series_group == g, g.label())
+                                        .clicked()
+                                    {
+                                        self.series_group = g;
+                                        if let Some(first_idx) =
+                                            SERIES_LIST.iter().position(|s| s.group == g)
+                                        {
+                                            self.selected_series_idx = first_idx;
+                                            self.selected_series_race_idx = None;
+                                        }
+                                    }
+                                }
+                                                                ui.separator();
+                                ui.checkbox(&mut self.filter_race_gender, "套用性別限定");
+                                ui.checkbox(&mut self.filter_race_age, "套用年齡限定")
+                                    .on_hover_text("僅套用於現役馬（2歲／3歲／3歲以上）；幼駒與種馬分頁不受限制");
+                                if ui.button("關閉篩選").clicked() {
+                                    self.race_filter_mode = RaceFilterMode::None;
+                                }
+                            });
+
+                            // 所屬系列按鈕列
+                            ui.horizontal_wrapped(|ui| {
+                                for (idx, s) in SERIES_LIST.iter().enumerate() {
+                                    if s.group != self.series_group {
+                                        continue;
+                                    }
+                                    if ui
+                                        .selectable_label(self.selected_series_idx == idx, s.name)
+                                        .on_hover_text(s.summary_text())
+                                        .clicked()
+                                    {
+                                        self.selected_series_idx = idx;
+                                        self.selected_series_race_idx = None;
+                                    }
+                                }
+                            });
+
+                            // 該系列內的全賽道／單場賽道選擇列
+                            if let Some(series) = SERIES_LIST.get(self.selected_series_idx) {
+                                ui.horizontal_wrapped(|ui| {
+                                    let all_lbl = format!("全賽道通吃 ({})", series.summary_text());
+                                    if ui
+                                        .selectable_label(
+                                            self.selected_series_race_idx.is_none(),
+                                            all_lbl,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.selected_series_race_idx = None;
+                                    }
+                                    for (r_idx, r) in series.races.iter().enumerate() {
+                                                                                let lbl = format!(
+                                            "{} ({}{}・{})",
+                                            r.name,
+                                            r.surface.label(),
+                                            r.dist_label(),
+                                            r.age.label()
+                                        );
+
+                                        if ui
+                                            .selectable_label(
+                                                self.selected_series_race_idx == Some(r_idx),
+                                                lbl,
+                                            )
+                                            .on_hover_text(format!(
+                                                "舉辦：{}｜{}",
+                                                r.week,
+                                                r.gender.label()
+                                            ))
+                                            .clicked()
+                                        {
+                                            self.selected_series_race_idx = Some(r_idx);
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                }
+                RaceFilterMode::Summit => {
+                    egui::Frame::group(ui.style())
+                        .fill(egui::Color32::from_rgba_unmultiplied(36, 26, 52, 160))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    egui::RichText::new("世界頂上決戦：")
+                                        .color(egui::Color32::from_rgb(205, 165, 255))
+                                        .strong(),
+                                );
+                                if ui
+                                    .selectable_label(
+                                        self.summit_region == SummitRegion::Europe,
+                                        "欧州（西元尾數 5 年）",
+                                    )
+                                    .clicked()
+                                {
+                                    self.summit_region = SummitRegion::Europe;
+                                    self.selected_summit_race_idx = 0;
+                                }
+                                if ui
+                                    .selectable_label(
+                                        self.summit_region == SummitRegion::Usa,
+                                        "米国（西元尾數 0 年）",
+                                    )
+                                    .clicked()
+                                {
+                                    self.summit_region = SummitRegion::Usa;
+                                    self.selected_summit_race_idx = 0;
+                                }
+                                                                ui.separator();
+                                ui.checkbox(&mut self.filter_race_gender, "套用性別限定");
+                                ui.checkbox(&mut self.filter_race_age, "套用年齡限定")
+                                    .on_hover_text("僅套用於現役馬（2歲／3歲／3歲以上）；幼駒與種馬分頁不受限制");
+                                if ui.button("關閉篩選").clicked() {
+                                    self.race_filter_mode = RaceFilterMode::None;
+                                }
+
+                            });
+
+                            let summit_races = match self.summit_region {
+                                SummitRegion::Europe => SUMMIT_EUROPE,
+                                SummitRegion::Usa => SUMMIT_USA,
+                            };
+                            ui.horizontal_wrapped(|ui| {
+                                for (r_idx, r) in summit_races.iter().enumerate() {
+                                                                            let lbl = format!(
+                                            "{} ({}{}・{})",
+                                            r.name,
+                                            r.surface.label(),
+                                            r.dist_label(),
+                                            r.age.label()
+                                        );
+
+                                    if ui
+                                        .selectable_label(self.selected_summit_race_idx == r_idx, lbl)
+                                        .on_hover_text(format!(
+                                            "舉辦：{}｜{}",
+                                            r.week,
+                                            r.gender.label()
+                                        ))
+                                        .clicked()
+                                    {
+                                        self.selected_summit_race_idx = r_idx;
+                                    }
+                                }
+                            });
+                        });
+                }
+                RaceFilterMode::None => {}
+            }
 
             // 篩選與排序
             let mut rows: Vec<&HorseRow> = Vec::new();
@@ -239,6 +487,41 @@ impl HorseViewerUi {
                     {
                         continue;
                     }
+
+                                        // 套用 3冠・シリーズ一覧 / 世界頂上決戦 適性篩選（距離適性 ±200m + 場地 + 性別 + 年齡）
+                    match self.race_filter_mode {
+                        RaceFilterMode::Series => {
+                            if let Some(series) = SERIES_LIST.get(self.selected_series_idx) {
+                                if !matches_series(
+                                    h,
+                                    series,
+                                    self.selected_series_race_idx,
+                                    self.filter_race_gender,
+                                    self.filter_race_age,
+                                ) {
+                                    continue;
+                                }
+                            }
+                        }
+                        RaceFilterMode::Summit => {
+                            let summit_races = match self.summit_region {
+                                SummitRegion::Europe => SUMMIT_EUROPE,
+                                SummitRegion::Usa => SUMMIT_USA,
+                            };
+                            if let Some(race) = summit_races.get(self.selected_summit_race_idx) {
+                                if !matches_race(
+                                    h,
+                                    race,
+                                    self.filter_race_gender,
+                                    self.filter_race_age,
+                                ) {
+                                    continue;
+                                }
+                            }
+                        }
+                        RaceFilterMode::None => {}
+                    }
+
                     rows.push(h);
                 }
             }
@@ -253,6 +536,53 @@ impl HorseViewerUi {
                 };
                 if self.sort_desc { ord.reverse() } else { ord }
             });
+
+            // 狀態列（啟用賽道篩選時同步顯示符合頭數與判定規則）
+            let status_line = match self.race_filter_mode {
+                RaceFilterMode::None => self.status.clone(),
+                RaceFilterMode::Series => {
+                    let s_name = SERIES_LIST
+                        .get(self.selected_series_idx)
+                        .map(|s| match self.selected_series_race_idx {
+                            Some(ri) => format!("{}・{}", s.name, s.races[ri].name),
+                            None => format!("{}・全賽道", s.name),
+                        })
+                        .unwrap_or_default();
+                    format!(
+                        "{} ｜ 篩選【{}】符合 {} 頭（適距±200m＋場地＋性別＋年齡）",
+                        self.status,
+                        s_name,
+                        rows.len()
+                    )
+                }
+                RaceFilterMode::Summit => {
+                    let summit_races = match self.summit_region {
+                        SummitRegion::Europe => SUMMIT_EUROPE,
+                        SummitRegion::Usa => SUMMIT_USA,
+                    };
+                    let r_name = summit_races
+                        .get(self.selected_summit_race_idx)
+                        .map(|r| r.name)
+                        .unwrap_or("");
+                    let reg = match self.summit_region {
+                        SummitRegion::Europe => "欧州",
+                        SummitRegion::Usa => "米国",
+                    };
+                    format!(
+                        "{} ｜ 篩選【世界頂上決戦({})・{}】符合 {} 頭（適距±200m＋場地＋性別＋年齡）",
+                        self.status,
+                        reg,
+                        r_name,
+                        rows.len()
+                    )
+                }
+            };
+            ui.label(
+                egui::RichText::new(status_line)
+                    .size(13.0)
+                    .color(egui::Color32::from_rgb(150, 210, 255)),
+            );
+            ui.separator();
 
             // 表格顯示（上限前 300 筆維持 60fps 流暢捲動）
             let mut selected_detail: Option<HorseRow> = None;
