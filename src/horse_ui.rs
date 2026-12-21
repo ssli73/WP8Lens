@@ -131,7 +131,7 @@ impl HorseViewerUi {
         default_pos: egui::Pos2,
     ) -> Option<egui::Rect> {
         let mut win_open = true;
-        let resp = egui::Window::new(
+                let resp = egui::Window::new(
             egui::RichText::new(concat!(
                 "WP8 2018 看馬器 (Alt+H 重讀 / Alt+T 翻譯) Ver. ",
                 env!("CARGO_PKG_VERSION")
@@ -139,7 +139,6 @@ impl HorseViewerUi {
             .size(15.5)
             .strong(),
         )
-
         .id(egui::Id::new("wp8_horse_viewer_window"))
         .open(&mut win_open)
         .collapsible(false)
