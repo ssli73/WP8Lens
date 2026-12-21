@@ -211,10 +211,11 @@ struct Wp8TranslatorApp {
     ui: TranslatorUi,
     horse_ui: horse_ui::HorseViewerUi,
     show_window: bool,
-    show_horse_viewer: bool,
     prev_selecting: bool,
     window_pos: egui::Pos2,
     last_rect: Option<egui::Rect>,
+    horse_pos: egui::Pos2,
+    last_rect_horse: Option<egui::Rect>,
     positions_dirty: bool,
     positions_initialized: bool,
     layout_wait_frames: u8,
@@ -248,14 +249,18 @@ impl Default for Wp8TranslatorApp {
             }
         };
 
+        let mut horse_ui = horse_ui::HorseViewerUi::default();
+        horse_ui.refresh();
+
         Self {
             ui: TranslatorUi::new(cfg),
-            horse_ui: horse_ui::HorseViewerUi::default(),
-            show_window: true,
-            show_horse_viewer: false,
+            horse_ui,
+            show_window: false, // 預設隱藏，按 Alt+T 或看馬器上方按鈕才叫出翻譯助手
             prev_selecting: false,
             window_pos: egui::pos2(80.0, 80.0),
             last_rect: None,
+            horse_pos: egui::pos2(60.0, 60.0),
+            last_rect_horse: None,
             positions_dirty: false,
             positions_initialized: false,
             layout_wait_frames: 0,
@@ -290,8 +295,15 @@ impl Wp8TranslatorApp {
         let ppp = self.last_ppp.max(0.5);
         let origin_x = self.virtual_origin.0 as f32 / ppp;
         let origin_y = self.virtual_origin.1 as f32 / ppp;
-        let pos = self.last_rect.map(|r| r.min).unwrap_or(self.window_pos);
-        config::save_window_pos(pos.x + origin_x, pos.y + origin_y);
+        let tr_pos = self.last_rect.map(|r| r.min).unwrap_or(self.window_pos);
+        let horse_pos = self
+            .last_rect_horse
+            .map(|r| r.min)
+            .unwrap_or(self.horse_pos);
+        config::save_window_positions(
+            [tr_pos.x + origin_x, tr_pos.y + origin_y],
+            [horse_pos.x + origin_x, horse_pos.y + origin_y],
+        );
     }
 }
 
@@ -375,7 +387,7 @@ impl eframe::App for Wp8TranslatorApp {
         #[cfg(not(target_os = "windows"))]
         let viewport_ready = true;
 
-        // 等雙螢幕畫布尺寸同步完再還原上次儲存座標
+        // 等雙螢幕畫布尺寸同步完再還原上次儲存的兩個視窗座標
         if !self.positions_initialized {
             if !viewport_ready && self.layout_wait_frames < 15 {
                 self.layout_wait_frames += 1;
@@ -388,15 +400,21 @@ impl eframe::App for Wp8TranslatorApp {
             let max_x = (screen_rect.width() - 80.0).max(0.0);
             let max_y = (screen_rect.height() - 80.0).max(0.0);
 
-            let saved = self.ui.cfg.window_pos.unwrap_or([80.0, 80.0]);
+            let saved_tr = self.ui.cfg.window_pos.unwrap_or([80.0, 80.0]);
             self.window_pos = egui::pos2(
-                (saved[0] - origin_x).clamp(0.0, max_x),
-                (saved[1] - origin_y).clamp(0.0, max_y),
+                (saved_tr[0] - origin_x).clamp(0.0, max_x),
+                (saved_tr[1] - origin_y).clamp(0.0, max_y),
+            );
+
+            let saved_horse = self.ui.cfg.horse_window_pos.unwrap_or([60.0, 60.0]);
+            self.horse_pos = egui::pos2(
+                (saved_horse[0] - origin_x).clamp(0.0, max_x),
+                (saved_horse[1] - origin_y).clamp(0.0, max_y),
             );
             self.positions_initialized = true;
         }
 
-        // 處理全域快捷鍵（僅在前景為 WP8_2018.exe 或本翻譯器時生效）
+        // 處理全域快捷鍵（僅在前景為 WP8_2018.exe 或本工具時生效）
         #[cfg(target_os = "windows")]
         {
             let (hk_toggle, hk_s1, hk_s2, hk_adhoc, hk_horse) =
@@ -437,10 +455,7 @@ impl eframe::App for Wp8TranslatorApp {
                         self.ui.start_select(SelectMode::AdHoc);
                     }
                     if hk_horse {
-                        self.show_horse_viewer = !self.show_horse_viewer;
-                        if self.show_horse_viewer {
-                            self.horse_ui.refresh();
-                        }
+                        self.horse_ui.refresh();
                     }
                 }
             }
@@ -464,18 +479,23 @@ impl eframe::App for Wp8TranslatorApp {
                     interactive_rects.push(rect);
                 }
 
-                // 2. 記憶體看馬器視窗（框選翻譯範圍時暫時隱藏，避免擋住畫面）
+                // 2. 常駐記憶體看馬器視窗（框選翻譯範圍時暫時隱藏，避免擋住畫面）
                 if !self.ui.is_selecting() {
-                    let horse_default_pos = egui::pos2(
-                        self.window_pos.x,
-                        (self.window_pos.y + 360.0).min((screen_rect.height() - 120.0).max(0.0)),
-                    );
                     if let Some(rect) = self.horse_ui.show(
                         ctx,
-                        &mut self.show_horse_viewer,
+                        &mut self.show_window,
                         self.ui.cfg.lock_window,
-                        horse_default_pos,
+                        self.horse_pos,
                     ) {
+                        if rect.width() > 20.0 && rect.height() > 20.0 {
+                            if let Some(prev) = self.last_rect_horse {
+                                if (rect.min - prev.min).length_sq() > 0.25 {
+                                    self.positions_dirty = true;
+                                }
+                            }
+                            self.last_rect_horse = Some(rect);
+                            self.horse_pos = rect.min;
+                        }
                         interactive_rects.push(rect);
                     }
                 }
@@ -745,7 +765,7 @@ fn main() -> Result<(), eframe::Error> {
     };
 
     eframe::run_native(
-        "WP8 Translator Overlay",
+        "WP8Lens Overlay",
         options,
         Box::new(|cc| {
             setup_native_fonts(&cc.egui_ctx);

@@ -321,6 +321,7 @@ impl TranslatorUi {
         }
 
         // 4. 翻譯助手主視窗
+        let mut window_open = *is_open;
         let mut window_rect = None;
         let response = egui::Window::new(
             egui::RichText::new("WP8 2018 翻譯助手 (Alt+T 隱藏)")
@@ -328,6 +329,7 @@ impl TranslatorUi {
                 .strong(),
         )
         .id(egui::Id::new("wp8_translator_main_window"))
+        .open(&mut window_open)
         .collapsible(false)
         .resizable(true)
         .movable(!self.cfg.lock_window)
@@ -480,13 +482,6 @@ impl TranslatorUi {
                 if ui.button("清除").clicked() {
                     self.display_text.clear();
                 }
-
-                let btn_exit =
-                    egui::Button::new(egui::RichText::new("結束").color(egui::Color32::WHITE))
-                        .fill(egui::Color32::from_rgb(150, 35, 35));
-                if ui.add(btn_exit).clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
             });
 
             // 譯文顯示區（可捲動與滑鼠選取複製）
@@ -537,6 +532,11 @@ impl TranslatorUi {
                 }
             });
         });
+
+        if !window_open {
+            *is_open = false;
+            self.cancel_selection();
+        }
 
         if let Some(inner) = response {
             window_rect = Some(inner.response.rect);

@@ -82,17 +82,13 @@ impl HorseViewerUi {
     pub fn show(
         &mut self,
         ctx: &egui::Context,
-        is_open: &mut bool,
+        show_translator: &mut bool,
         locked: bool,
         default_pos: egui::Pos2,
     ) -> Option<egui::Rect> {
-        if !*is_open {
-            return None;
-        }
-
-        let mut win_open = *is_open;
+        let mut win_open = true;
         let resp = egui::Window::new(
-            egui::RichText::new("WP8 2018 看馬器 (Alt+H)")
+            egui::RichText::new("WP8 2018 看馬器 (Alt+H 重讀 / Alt+T 翻譯)")
                 .size(15.5)
                 .strong(),
         )
@@ -105,8 +101,8 @@ impl HorseViewerUi {
         .default_size(egui::vec2(920.0, 560.0))
         .min_width(680.0)
         .show(ctx, |ui| {
-            // 第一排：版本選擇、讀取按鈕、分頁
-            ui.horizontal_wrapped(|ui| {
+            // 第一排：版本選擇、讀取按鈕、分頁與翻譯助手開關按鈕
+            ui.horizontal(|ui| {
                 egui::ComboBox::from_id_source("wp8_ver_combo")
                     .selected_text(self.version.label())
                     .show_ui(ui, |ui| {
@@ -130,6 +126,23 @@ impl HorseViewerUi {
                 ui.selectable_value(&mut self.category, HorseCategory::Child, "幼駒");
                 ui.selectable_value(&mut self.category, HorseCategory::Sire, "種公馬");
                 ui.selectable_value(&mut self.category, HorseCategory::Dam, "繁殖母馬");
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (tr_label, tr_bg) = if *show_translator {
+                        ("翻譯助手：開 (Alt+T)", egui::Color32::from_rgb(28, 125, 65))
+                    } else {
+                        ("翻譯助手 (Alt+T)", egui::Color32::from_rgb(75, 85, 110))
+                    };
+                    let btn_tr = egui::Button::new(
+                        egui::RichText::new(tr_label)
+                            .color(egui::Color32::WHITE)
+                            .strong(),
+                    )
+                    .fill(tr_bg);
+                    if ui.add(btn_tr).clicked() {
+                        *show_translator = !*show_translator;
+                    }
+                });
             });
 
             // 第二排：篩選與搜尋
@@ -585,7 +598,10 @@ impl HorseViewerUi {
             }
         });
 
-        *is_open = win_open;
+        if !win_open {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
         resp.map(|r| r.response.rect)
     }
 }
