@@ -760,9 +760,13 @@ impl Cycle8Ui {
         }
 
         let mut win_open = *is_open;
+        let screen_size = ctx.screen_rect().size();
+        let default_w = 1180.0_f32.min((screen_size.x - 40.0).max(860.0));
+        let default_h = (screen_size.y * 0.85).max(680.0).min(screen_size.y);
+
         let resp = egui::Window::new(
             egui::RichText::new("WP8 2018 八系循環規劃盤")
-                .size(15.5)
+                .size(17.5)
                 .strong(),
         )
         .id(egui::Id::new("wp8_cycle8_window"))
@@ -771,9 +775,21 @@ impl Cycle8Ui {
         .resizable(true)
         .movable(!locked)
         .default_pos(default_pos)
-        .default_size(egui::vec2(1020.0, 660.0))
-        .min_width(780.0)
+        .default_size(egui::vec2(default_w, default_h))
+        .min_width(820.0)
+        .min_height(460.0)
+        .max_size(screen_size)
         .show(ctx, |ui| {
+            let style = ui.style_mut();
+            style
+                .text_styles
+                .insert(egui::TextStyle::Body, egui::FontId::proportional(16.5));
+            style
+                .text_styles
+                .insert(egui::TextStyle::Button, egui::FontId::proportional(15.5));
+            style
+                .text_styles
+                .insert(egui::TextStyle::Small, egui::FontId::proportional(14.0));
             let Some(snap) = snap_opt else {
                 ui.colored_label(
                     egui::Color32::from_rgb(255, 200, 90),
@@ -1091,9 +1107,12 @@ impl Cycle8Ui {
 
         let mut changed = false;
 
+        let step2_h = (ui.available_height() - 60.0).max(260.0);
         egui::ScrollArea::vertical()
             .id_source("wp8_cycle_step2_scroll")
-            .max_height(430.0)
+            .auto_shrink([false, false])
+            .min_scrolled_height(step2_h)
+            .max_height(step2_h)
             .show(ui, |ui| {
                 egui::Grid::new("wp8_cycle_step2_grid")
                     .striped(true)
@@ -1690,18 +1709,22 @@ impl Cycle8Ui {
             .collect();
 
         dam_ranked.sort_by(|a, b| {
-            b.1.explosion
-                .cmp(&a.1.explosion)
-                .then_with(|| b.1.gen3_parent_count.cmp(&a.1.gen3_parent_count))
+            b.1.overall_grade
+                .cmp(&a.1.overall_grade)
+                .then_with(|| b.1.explosion.cmp(&a.1.explosion))
                 .then_with(|| a.1.risk.cmp(&b.1.risk))
-                .then_with(|| b.0.abl.speed.cmp(&a.0.abl.speed))
+                .then_with(|| b.1.gen3_parent_count.cmp(&a.1.gen3_parent_count))
+                .then_with(|| b.1.overall_score.cmp(&a.1.overall_score))
         });
 
         let mut selected_dam_eval: Option<(&HorseRow, PairEval)> = None;
 
+        let dam_table_h = (ui.available_height() - 320.0).max(220.0);
         egui::ScrollArea::both()
             .id_source("wp8_cycle_step4_dams_scroll")
-            .max_height(215.0)
+            .auto_shrink([false, false])
+            .min_scrolled_height(dam_table_h)
+            .max_height(dam_table_h)
             .show(ui, |ui| {
                 egui::Grid::new("wp8_cycle_step4_dams_grid")
                     .striped(true)
@@ -1710,6 +1733,7 @@ impl Cycle8Ui {
                         for hdr in [
                             "#",
                             "母馬名",
+                            "評價",
                             "爆發力",
                             "血活",
                             "危險",
@@ -1733,6 +1757,13 @@ impl Cycle8Ui {
                                 self.selected_dam_id = Some(dam.id);
                                 selected_dam_eval = Some((dam, ev.clone()));
                             }
+
+                            let (gr, gg, gb) = ev.overall_grade.color_rgb();
+                            ui.colored_label(
+                                egui::Color32::from_rgb(gr, gg, gb),
+                                egui::RichText::new(ev.overall_grade.label()).strong(),
+                            )
+                            .on_hover_text(format!("綜合評分：{}", ev.overall_score));
 
                             let exp_col = if ev.explosion >= 30 {
                                 egui::Color32::from_rgb(255, 115, 115)

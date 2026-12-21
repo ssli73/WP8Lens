@@ -101,6 +101,95 @@ pub fn area_label_zh(area: usize) -> &'static str {
     }
 }
 
+pub fn area_short_zh(area: usize) -> &'static str {
+    match area {
+        0 => "日",
+        1 => "美",
+        _ => "歐",
+    }
+}
+
+pub fn farm_short_label(bokuzyou: u32) -> &'static str {
+    match bokuzyou {
+        30 => "本",
+        31 => "分",
+        33 => "美",
+        34 => "歐",
+        _ => "其他",
+    }
+}
+
+pub fn farm_sort_rank(bokuzyou: u32) -> u8 {
+    match bokuzyou {
+        30 => 0, // 本
+        31 => 1, // 分
+        33 => 2, // 美
+        34 => 3, // 歐
+        _ => 4,  // 其他
+    }
+}
+
+pub fn inherit_attr_label(attr: u8) -> &'static str {
+    match attr {
+        1 => "SP",
+        2 => "ST",
+        _ => "X",
+    }
+}
+
+/// 系統確立時的系統特性繼承判定（對應 WP8_2018ULV DispSireLineAttribute.cs）
+/// 回傳 1 = 繼承父方系統特性、0 = 繼承母方系統特性
+fn decision_sire_line_attribute(father_blood_num: u32, mother_blood_num: u32) -> u32 {
+    let temp = father_blood_num.wrapping_add(196);
+    let mut seq_idx = temp % 218;
+    let period_idx = temp / 218;
+
+    let decision1 = if seq_idx < 13 {
+        0
+    } else {
+        let t = seq_idx - 13;
+        seq_idx = t % 41;
+        t / 41
+    };
+
+    let decision2 = if (seq_idx % 13) == 0 || seq_idx > 39 {
+        0
+    } else {
+        ((seq_idx % 13) - 1) / 2
+    };
+
+    let decision3 = (period_idx + mother_blood_num) % 2;
+    (decision1 + decision2 + decision3) % 2
+}
+
+/// 計算馬匹的系統繼承特性：(0=X/無, 1=SP, 2=ST, 是否來自父系)
+fn calc_inherit_attr(
+    blood_entries: &[BloodEntry],
+    family_lines: &[FamilyLineEntry],
+    father_blood_num: u32,
+    mother_blood_num: u32,
+) -> (u8, bool) {
+    if father_blood_num == NULL_BLOOD_NUM || mother_blood_num == NULL_BLOOD_NUM {
+        return (0, true);
+    }
+    let from_father = decision_sire_line_attribute(father_blood_num, mother_blood_num) == 1;
+    let src_bn = if from_father {
+        father_blood_num
+    } else {
+        mother_blood_num
+    };
+    let attr = blood_entries
+        .get(src_bn as usize)
+        .and_then(|b| family_lines.get(b.family_line_num as usize))
+        .map(|fl| match fl.attr {
+            1 => 1u8,
+            2 => 2u8,
+            _ => 0u8,
+        })
+        .unwrap_or(0);
+    (attr, from_father)
+}
+
 #[inline]
 fn pct(part: u32, total: u32) -> f64 {
     if total == 0 {
@@ -403,6 +492,9 @@ pub struct HorseRow {
     pub mare_rank: u8,          // 0=非主流/無, 1=主流牝系, 2=名牝系
     pub hyaku_rank: u32,        // 0=未入選, 1..=100=100選排名
     pub is_dmatch_winner: bool, // 是否曾以自家所有馬於 Dream Match 奪冠
+    pub inherit_attr: u8,       // 系統確立繼承特性：0=X(無), 1=SP, 2=ST
+    pub inherit_from_father: bool,
+    pub stud_fee: u32, // 種公馬配種額（萬：tanetsuke * 50）
     pub factors_text: String,
     pub breeding_tag: &'static str,
     pub abl: HorseAbility,
@@ -1250,6 +1342,12 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
         let (sub_line_id, root_parent_line_id) =
             lookup_line_ids(&family_lines, blood.family_line_num);
         let factors_text = format_factors_zh(blood.factor_left, blood.factor_right);
+        let (inherit_attr, inherit_from_father) = calc_inherit_attr(
+            &blood_entries,
+            &family_lines,
+            blood.father_num,
+            blood.mother_num,
+        );
 
         sire_horses.push(HorseRow {
             id: i as u32,
@@ -1273,6 +1371,9 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             mare_rank,
             hyaku_rank,
             is_dmatch_winner,
+            inherit_attr,
+            inherit_from_father,
+            stud_fee: tanetsuke * 50,
             factors_text,
             breeding_tag,
             abl,
@@ -1348,6 +1449,12 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
         let (sub_line_id, root_parent_line_id) =
             lookup_line_ids(&family_lines, blood.family_line_num);
         let factors_text = format_factors_zh(blood.factor_left, blood.factor_right);
+        let (inherit_attr, inherit_from_father) = calc_inherit_attr(
+            &blood_entries,
+            &family_lines,
+            blood.father_num,
+            blood.mother_num,
+        );
 
         dam_horses.push(HorseRow {
             id: i as u32,
@@ -1371,6 +1478,9 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             mare_rank,
             hyaku_rank,
             is_dmatch_winner,
+            inherit_attr,
+            inherit_from_father,
+            stud_fee: 0,
             factors_text,
             breeding_tag,
             abl,
@@ -1470,6 +1580,12 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             "牝"
         };
         let breeding_tag = abl.special_breeding_tag();
+        let (inherit_attr, inherit_from_father) = calc_inherit_attr(
+            &blood_entries,
+            &family_lines,
+            father_blood_num,
+            mother_blood_num,
+        );
 
         race_horses.push(HorseRow {
             id: i as u32,
@@ -1493,6 +1609,9 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             mare_rank,
             hyaku_rank,
             is_dmatch_winner,
+            inherit_attr,
+            inherit_from_father,
+            stud_fee: 0,
             factors_text: String::new(),
             breeding_tag,
             abl,
@@ -1572,6 +1691,12 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             _ => "",
         };
         let breeding_tag = abl.special_breeding_tag();
+        let (inherit_attr, inherit_from_father) = calc_inherit_attr(
+            &blood_entries,
+            &family_lines,
+            father_blood_num,
+            mother_blood_num,
+        );
 
         child_horses.push(HorseRow {
             id: i as u32,
@@ -1595,6 +1720,9 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             mare_rank,
             hyaku_rank: 0,
             is_dmatch_winner: false,
+            inherit_attr,
+            inherit_from_father,
+            stud_fee: 0,
             factors_text: String::new(),
             breeding_tag,
             abl,

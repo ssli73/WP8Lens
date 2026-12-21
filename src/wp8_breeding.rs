@@ -11,8 +11,55 @@ pub struct BreedingItem {
     pub detail: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum OverallGrade {
+    D,
+    C,
+    B,
+    A,
+    S,
+}
+
+impl OverallGrade {
+    pub fn from_score(score: i32) -> Self {
+        if score >= 305 {
+            Self::S
+        } else if score >= 275 {
+            Self::A
+        } else if score >= 245 {
+            Self::B
+        } else if score >= 215 {
+            Self::C
+        } else {
+            Self::D
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::S => "S",
+            Self::A => "A",
+            Self::B => "B",
+            Self::C => "C",
+            Self::D => "D",
+        }
+    }
+
+    pub fn color_rgb(self) -> (u8, u8, u8) {
+        match self {
+            Self::S => (255, 115, 115), // 亮紅
+            Self::A => (90, 235, 130),  // 亮綠
+            Self::B => (255, 215, 95),  // 金黃
+            Self::C => (135, 210, 255), // 淺藍
+            Self::D => (170, 170, 175), // 灰
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct PairEval {
+    pub overall_score: i32,
+    pub overall_grade: OverallGrade,
     pub explosion: i32,
     pub risk: i32,
     pub is_outbreed: bool,
@@ -40,6 +87,8 @@ pub struct BreedingResult {
     pub partner_is_dmatch: bool,
     pub partner_keiro: &'static str,
     pub partner_breeding_tag: &'static str,
+    pub overall_score: i32,
+    pub overall_grade: OverallGrade,
     pub explosion: i32,
     pub risk: i32,
     pub is_outbreed: bool,
@@ -163,15 +212,24 @@ fn mark_subtree(covered: &mut [bool; 32], idx: usize) {
 
 fn inbreed_risk(g1: u32, g2: u32) -> i32 {
     match (g1.min(g2), g1.max(g2)) {
-        (1, _) => 10,
-        (2, 2) => 8,
-        (2, 3) => 6,
-        (2, 4) => 4,
-        (3, 3) => 4,
+        (1, 1) => 10,
+        (1, 2) => 9,
+        (1, 3) => 8,
+        (1, 4) => 7,
+        (2, 2) => 6,
+        (2, 3) => 5,
+        (2, 4) => 3,
+        (3, 3) => 3,
         (3, 4) => 2, // 奇跡的血量 (18.75%)
         (4, 4) => 1,
         _ => 1,
     }
+}
+
+/// 依近親血量濃度計算基礎爆發力（1×1:+8, 1×2:+6, 2×2:+4, 2×3:+3, 3×3/2×4:+2, 3×4/4×4:+1）
+fn inbreed_base_explosion(g1: u32, g2: u32) -> i32 {
+    let units = (16u32 >> g1) + (16u32 >> g2);
+    (units / 2) as i32
 }
 
 pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -> Option<PairEval> {
@@ -182,10 +240,11 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
     let area = dam.area;
 
     // ------------------------------------------------------------------------
-    // 1. 近親交配（インブリード）與風險計算
+    // 1. 近親交配（インブリード）爆發力與風險計算
     // ------------------------------------------------------------------------
     let mut s_cov = [false; 32];
     let mut d_cov = [false; 32];
+    let mut total_inbreed_points = 0i32;
     let mut total_inbreed_risk = 0i32;
     let mut has_miracle_blood = false;
 
@@ -202,6 +261,7 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
             let g1 = si.ilog2();
             let g2 = di.ilog2();
             total_inbreed_risk += inbreed_risk(g1, g2);
+            total_inbreed_points += inbreed_base_explosion(g1, g2);
             if (g1 == 3 && g2 == 4) || (g1 == 4 && g2 == 3) {
                 has_miracle_blood = true;
             }
@@ -210,6 +270,10 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
         }
         if !matched_gens.is_empty() {
             mark_subtree(&mut s_cov, si);
+            let sp_factors =
+                i32::from(tree[si].factor_left == 0) + i32::from(tree[si].factor_right == 0);
+            total_inbreed_points += sp_factors * 3;
+
             let horse_name = snap
                 .resolve_blood_name(bn)
                 .unwrap_or_else(|| format!("#{}", bn));
@@ -235,7 +299,7 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
             } else {
                 "近親交配".to_string()
             },
-            points: 0,
+            points: total_inbreed_points,
             risk: total_inbreed_risk,
             detail: format!("{}（活力源化因子減半）", inbreeds.join("、")),
         });
@@ -712,11 +776,28 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
         });
     }
 
+    // ------------------------------------------------------------------------
+    // 14. 種牡馬施設效果 Lv3（牧場種牡馬設施最高級，固定爆發 +3）
+    // ------------------------------------------------------------------------
+    items.push(BreedingItem {
+        name: "種牡馬施設Lv3".to_string(),
+        points: 3,
+        risk: 0,
+        detail: "牧場種牡馬施設最高級固定加成".to_string(),
+    });
+
     let total_explosion: i32 = items.iter().map(|it| it.points).sum();
     let total_risk: i32 = items.iter().map(|it| it.risk).sum();
     let summary = build_summary(&items);
 
+    let overall_score = (sire.abl.speed + dam.abl.speed) as i32
+        + (sire.abl.sub_total() + dam.abl.sub_total()) as i32
+        + (total_explosion.clamp(0, 50) / 4);
+    let overall_grade = OverallGrade::from_score(overall_score);
+
     Some(PairEval {
+        overall_score,
+        overall_grade,
         explosion: total_explosion,
         risk: total_risk,
         is_outbreed,
@@ -752,6 +833,8 @@ pub fn simulate_for_horse(snap: &Wp8Snapshot, base: &HorseRow) -> Vec<BreedingRe
                         partner_is_dmatch: sire.is_dmatch_winner,
                         partner_keiro: sire.abl.keiro_label_zh(),
                         partner_breeding_tag: sire.breeding_tag,
+                        overall_score: ev.overall_score,
+                        overall_grade: ev.overall_grade,
                         explosion: ev.explosion,
                         risk: ev.risk,
                         is_outbreed: ev.is_outbreed,
@@ -782,6 +865,8 @@ pub fn simulate_for_horse(snap: &Wp8Snapshot, base: &HorseRow) -> Vec<BreedingRe
                         partner_is_dmatch: dam.is_dmatch_winner,
                         partner_keiro: dam.abl.keiro_label_zh(),
                         partner_breeding_tag: dam.breeding_tag,
+                        overall_score: ev.overall_score,
+                        overall_grade: ev.overall_grade,
                         explosion: ev.explosion,
                         risk: ev.risk,
                         is_outbreed: ev.is_outbreed,
@@ -796,9 +881,11 @@ pub fn simulate_for_horse(snap: &Wp8Snapshot, base: &HorseRow) -> Vec<BreedingRe
     }
 
     results.sort_by(|a, b| {
-        b.explosion
-            .cmp(&a.explosion)
+        b.overall_grade
+            .cmp(&a.overall_grade)
+            .then_with(|| b.explosion.cmp(&a.explosion))
             .then_with(|| a.risk.cmp(&b.risk))
+            .then_with(|| b.overall_score.cmp(&a.overall_score))
             .then_with(|| b.partner_sp.cmp(&a.partner_sp))
     });
     results

@@ -29,8 +29,6 @@ use winapi::um::winuser::{
 };
 
 #[cfg(target_os = "windows")]
-const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
-#[cfg(target_os = "windows")]
 const ERROR_ALREADY_EXISTS: u32 = 183;
 #[cfg(target_os = "windows")]
 const VK_KEY_1: i32 = 0x31;
@@ -70,10 +68,6 @@ unsafe extern "system" {
         hwnd: winapi::shared::windef::HWND,
         f_alt_tab: winapi::shared::minwindef::BOOL,
     );
-    fn SetWindowDisplayAffinity(
-        hwnd: winapi::shared::windef::HWND,
-        dw_affinity: winapi::shared::minwindef::DWORD,
-    ) -> winapi::shared::minwindef::BOOL;
 }
 
 #[cfg(target_os = "windows")]
@@ -233,8 +227,6 @@ struct Wp8TranslatorApp {
     #[cfg(target_os = "windows")]
     cached_wp8_pid: u32,
     #[cfg(target_os = "windows")]
-    affinity_applied: bool,
-    #[cfg(target_os = "windows")]
     applied_virtual_rect: Option<(i32, i32, i32, i32)>,
     #[cfg(target_os = "windows")]
     hit_test_state: Arc<Mutex<HitTestState>>,
@@ -288,8 +280,6 @@ impl Default for Wp8TranslatorApp {
 
             #[cfg(target_os = "windows")]
             cached_wp8_pid: 0,
-            #[cfg(target_os = "windows")]
-            affinity_applied: false,
             #[cfg(target_os = "windows")]
             applied_virtual_rect: None,
             #[cfg(target_os = "windows")]
@@ -588,12 +578,6 @@ impl eframe::App for Wp8TranslatorApp {
             if overlay_hwnd != 0 {
                 let hwnd = overlay_hwnd as winapi::shared::windef::HWND;
 
-                // 永遠排除自身不被 BitBlt 截圖拍到
-                if !self.affinity_applied {
-                    unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
-                    self.affinity_applied = true;
-                }
-
                 if selecting_just_started || force_interactive {
                     let currently_ct = unsafe {
                         (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT as i32) != 0
@@ -834,7 +818,7 @@ fn main() -> Result<(), eframe::Error> {
         viewport: egui::ViewportBuilder::default()
             .with_decorations(false)
             .with_transparent(true)
-            .with_window_level(egui::WindowLevel::AlwaysOnTop)
+            .with_window_level(egui::WindowLevel::Normal)
             .with_inner_size(egui::vec2(init_w, init_h))
             .with_position(egui::pos2(init_x, init_y))
             .with_active(true)
