@@ -1853,20 +1853,292 @@ fn clean_wp8_dialogue_bytes(raw: &[u8]) -> Vec<u8> {
     out
 }
 
-/// 直接讀取遊戲記憶體內的即時對話文字（Shift-JIS 轉 UTF-8）
-#[cfg(target_os = "windows")]
-pub fn read_wp8_dialogue_text(ver: GameVersion) -> Result<String, String> {
-    let addr = VersionAddresses::for_version(ver).text_buf_addr;
-    let reader = ProcessReader::open_wp8()?;
-    let raw = reader.read_bytes(addr, 512)?;
-    let cleaned = clean_wp8_dialogue_bytes(&raw);
-    if cleaned.is_empty() {
-        return Ok(String::new());
-    }
-    Ok(decode_sjis_zstr(&cleaned).trim().to_string())
+#[derive(Clone, Debug)]
+pub struct DialogueHit {
+    pub addr: u32,
+    pub text: String,
 }
 
-#[cfg(not(target_os = "windows"))]
-pub fn read_wp8_dialogue_text(_ver: GameVersion) -> Result<String, String> {
-    Err("記憶體讀取僅支援 Windows".to_string())
+#[derive(Clone)]
+struct DialogueEntry {
+    text: String,
+    hiragana_count: usize,
+    jp_count: usize,
+}
+
+#[derive(Default)]
+pub struct DialogueWatcher {
+    initialized: bool,
+    last_raw_block: Vec<u8>,
+    prev_entries: HashMap<u32, DialogueEntry>,
+    last_active_addr: Option<u32>,
+    last_emitted_text: String,
+}
+
+#[inline]
+fn is_sjis_lead(b: u8) -> bool {
+    (0x81..=0x9F).contains(&b) || (0xE0..=0xFC).contains(&b)
+}
+
+#[inline]
+fn is_sjis_trail(b: u8) -> bool {
+    (0x40..=0x7E).contains(&b) || (0x80..=0xFC).contains(&b)
+}
+
+#[inline]
+fn is_koei_ctrl2(slice: &[u8], i: usize) -> bool {
+    i + 1 < slice.len()
+        && ((slice[i] == 0x15 && slice[i + 1] == 0x92)
+            || (slice[i] == 0x11 && slice[i + 1] == 0x8A))
+}
+
+fn is_clean_sjis_segment(slice: &[u8]) -> bool {
+    let mut i = 0;
+    let mut invalid = 0usize;
+    let mut valid_units = 0usize;
+
+    while i < slice.len() {
+        let b = slice[i];
+        if is_sjis_lead(b) && i + 1 < slice.len() && is_sjis_trail(slice[i + 1]) {
+            valid_units += 1;
+            i += 2;
+            continue;
+        }
+        if is_koei_ctrl2(slice, i) {
+            i += 2;
+            continue;
+        }
+        if b == 0x1F || b == b'\n' || b == b'\r' {
+            i += 1;
+            continue;
+        }
+        if (0x20..=0x7E).contains(&b) {
+            valid_units += 1;
+        } else {
+            invalid += 1;
+        }
+        i += 1;
+    }
+
+    valid_units >= 4 && invalid * 5 <= valid_units
+}
+
+#[cfg(target_os = "windows")]
+fn extract_dialogue_entries(buf: &[u8], base_addr: u32) -> HashMap<u32, DialogueEntry> {
+    let mut out = HashMap::new();
+    let mut i = 0usize;
+    let n = buf.len();
+
+    while i < n {
+        if buf[i] == 0 {
+            i += 1;
+            continue;
+        }
+        let end = buf[i..]
+            .iter()
+            .position(|&b| b == 0)
+            .map(|p| i + p)
+            .unwrap_or(n);
+        let seg = &buf[i..end];
+
+        // 跳過前段非字串控制位元組直到合法 Shift-JIS / ASCII 起點
+        let mut rel = 0usize;
+        while rel < seg.len() {
+            let b = seg[rel];
+            if is_koei_ctrl2(seg, rel)
+                || (is_sjis_lead(b) && rel + 1 < seg.len() && is_sjis_trail(seg[rel + 1]))
+                || (0x20..=0x7E).contains(&b)
+            {
+                break;
+            }
+            rel += 1;
+        }
+
+        if rel < seg.len() {
+            let cand_raw = &seg[rel..];
+            if cand_raw.len() >= 8 && is_clean_sjis_segment(cand_raw) {
+                let cleaned = clean_wp8_dialogue_bytes(cand_raw);
+                if cleaned.len() >= 8 {
+                    let text = decode_sjis_zstr(&cleaned).trim().to_string();
+                    if !text.is_empty() && !text.contains('\u{FFFD}') {
+                        let hiragana_count = text
+                            .chars()
+                            .filter(|c| ('\u{3040}'..='\u{309F}').contains(c))
+                            .count();
+                        let kata_kanji_count = text
+                            .chars()
+                            .filter(|c| {
+                                ('\u{30A0}'..='\u{30FF}').contains(c)
+                                    || ('\u{4E00}'..='\u{9FFF}').contains(c)
+                            })
+                            .count();
+                        let jp_count = hiragana_count + kata_kanji_count;
+                        if jp_count >= 4 && (hiragana_count >= 1 || jp_count >= 6) {
+                            out.insert(
+                                base_addr + (i + rel) as u32,
+                                DialogueEntry {
+                                    text,
+                                    hiragana_count,
+                                    jp_count,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        i = end + 1;
+    }
+
+    out
+}
+
+impl DialogueWatcher {
+    /// 重設基準快照（切換自動監聽開關時呼叫）
+    pub fn reset(&mut self) {
+        self.initialized = false;
+        self.last_raw_block.clear();
+        self.prev_entries.clear();
+        self.last_emitted_text.clear();
+    }
+
+    fn pick_best_entry<'a>(
+        entries: impl Iterator<Item = (u32, &'a DialogueEntry)>,
+        last_active_addr: Option<u32>,
+        hint_addr: u32,
+    ) -> Option<DialogueHit> {
+        entries
+            .max_by_key(|(addr, e)| {
+                let is_active = last_active_addr == Some(*addr);
+                let near_hint = addr.abs_diff(hint_addr) <= 0x40;
+                (e.hiragana_count > 0, e.jp_count, is_active, near_hint)
+            })
+            .map(|(addr, e)| DialogueHit {
+                addr,
+                text: e.text.clone(),
+            })
+    }
+
+    /// 讀取整個對話記憶體區間並自動差分定位最新日文對話
+    /// - `from_auto = true`：首次只建立基準不誤翻舊字；之後只要任一位址出現新日文即自動回傳
+    /// - `from_auto = false`：優先回傳剛變動的對話，若無變動則回傳目前活躍／最可能的對話
+    #[cfg(target_os = "windows")]
+    pub fn poll(
+        &mut self,
+        ver: GameVersion,
+        from_auto: bool,
+    ) -> Result<Option<DialogueHit>, String> {
+        let va = VersionAddresses::for_version(ver);
+        let (start_addr, end_addr) = va.text_scan_range;
+        let total_len = (end_addr - start_addr) as usize;
+        let reader = ProcessReader::open_wp8()?;
+
+        // 優先整塊 32 KB 一次讀取；若邊界頁未配置則退回逐頁讀取
+        let raw = match reader.read_bytes(start_addr, total_len) {
+            Ok(b) => b,
+            Err(_) => {
+                let mut merged = vec![0u8; total_len];
+                let mut off = 0usize;
+                while off < total_len {
+                    let chunk = (total_len - off).min(0x1000);
+                    if let Ok(page) = reader.read_bytes(start_addr + off as u32, chunk) {
+                        merged[off..off + chunk].copy_from_slice(&page);
+                    }
+                    off += chunk;
+                }
+                merged
+            }
+        };
+
+        // 原始位元組完全未變動：自動模式零成本直接結束；手動模式直接沿用目前活躍句
+        if self.initialized && raw == self.last_raw_block {
+            if from_auto {
+                return Ok(None);
+            }
+            return Ok(self.pick_current_fallback(va.text_buf_addr));
+        }
+
+        let curr_entries = extract_dialogue_entries(&raw, start_addr);
+
+        // 自動模式首次建立基準快照，避免一開始把記憶體殘留舊字當新對話翻譯
+        if !self.initialized {
+            self.initialized = true;
+            self.last_raw_block = raw;
+            self.prev_entries = curr_entries;
+            if from_auto {
+                return Ok(None);
+            }
+            let hit = self.pick_current_fallback(va.text_buf_addr);
+            if let Some(h) = &hit {
+                self.last_active_addr = Some(h.addr);
+                self.last_emitted_text = h.text.clone();
+            }
+            return Ok(hit);
+        }
+
+        // 找出所有相對於前一次快照「新增或內容變動」的位址
+        let changed: Vec<(u32, &DialogueEntry)> = curr_entries
+            .iter()
+            .filter(|(addr, e)| {
+                self.prev_entries
+                    .get(addr)
+                    .map(|old| old.text != e.text)
+                    .unwrap_or(true)
+            })
+            .filter(|(_, e)| !from_auto || e.text != self.last_emitted_text)
+            .map(|(&addr, e)| (addr, e))
+            .collect();
+
+        let changed_hit =
+            Self::pick_best_entry(changed.into_iter(), self.last_active_addr, va.text_buf_addr);
+
+        self.last_raw_block = raw;
+        self.prev_entries = curr_entries;
+
+        if let Some(hit) = changed_hit {
+            self.last_active_addr = Some(hit.addr);
+            self.last_emitted_text = hit.text.clone();
+            return Ok(Some(hit));
+        }
+
+        if from_auto {
+            Ok(None)
+        } else {
+            Ok(self.pick_current_fallback(va.text_buf_addr))
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn pick_current_fallback(&self, hint_addr: u32) -> Option<DialogueHit> {
+        if let Some(addr) = self.last_active_addr {
+            if let Some(e) = self.prev_entries.get(&addr) {
+                return Some(DialogueHit {
+                    addr,
+                    text: e.text.clone(),
+                });
+            }
+        }
+        for &cand in &[hint_addr, hint_addr.saturating_sub(0x10), 0x00DC_AA30] {
+            if let Some(e) = self.prev_entries.get(&cand) {
+                return Some(DialogueHit {
+                    addr: cand,
+                    text: e.text.clone(),
+                });
+            }
+        }
+        Self::pick_best_entry(
+            self.prev_entries.iter().map(|(&a, e)| (a, e)),
+            self.last_active_addr,
+            hint_addr,
+        )
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn poll(
+        &mut self,
+        _ver: GameVersion,
+        _from_auto: bool,
+    ) -> Result<Option<DialogueHit>, String> {
+        Err("記憶體讀取僅支援 Windows".to_string())
+    }
 }

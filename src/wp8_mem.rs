@@ -32,6 +32,7 @@ pub struct TableSpec {
 pub struct VersionAddresses {
     pub current_char_ptr: u32,
     pub text_buf_addr: u32,
+    pub text_scan_range: (u32, u32),
     pub current_week_addr: u32,
     pub current_year_addr: u32,
     pub abl_table: TableSpec,
@@ -67,6 +68,10 @@ impl VersionAddresses {
                 GameVersion::V104 => 0x00DC_8B4C,
                 GameVersion::V102 => 0x00DC_8B6C,
                 GameVersion::V101 => 0x00DC_8A6C,
+            },
+            text_scan_range: match ver {
+                GameVersion::V105 => (0x00DC_7000, 0x00DC_F000),
+                _ => (0x00DC_6000, 0x00DC_E000),
             },
             current_week_addr: 0x00E2_9FDC + d_time_sire_name,
             current_year_addr: 0x00E5_44E4 + d_time_sire_name,

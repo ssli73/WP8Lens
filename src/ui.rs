@@ -1,6 +1,6 @@
 use crate::config::{AppConfig, load_config, save_lock_window, save_slot_rect};
 use crate::gemini::{translate_wp8_rect, translate_wp8_text};
-use crate::wp8_data::read_wp8_dialogue_text;
+use crate::wp8_data::DialogueWatcher;
 use crate::wp8_mem::GameVersion;
 use eframe::egui;
 use std::collections::HashMap;
@@ -34,6 +34,8 @@ pub struct TranslatorUi {
     last_mem_poll: f64,
     last_seen_jp: String,
     last_raw_jp: String,
+    last_raw_addr: Option<u32>,
+    dialogue_watcher: DialogueWatcher,
     text_cache: HashMap<String, String>,
 
     is_loading: bool,
@@ -60,6 +62,8 @@ impl TranslatorUi {
             last_mem_poll: 0.0,
             last_seen_jp: String::new(),
             last_raw_jp: String::new(),
+            last_raw_addr: None,
+            dialogue_watcher: DialogueWatcher::default(),
             text_cache: HashMap::new(),
             is_loading: false,
             display_text: String::new(),
@@ -118,7 +122,7 @@ impl TranslatorUi {
         }
     }
 
-    /// 讀取記憶體對話並翻譯（from_auto 為 true 時，文字沒變動不重複觸發）
+    /// 自動掃描對話記憶體區段並翻譯最新日文對話（不依賴單一固定位址）
     pub fn trigger_mem_translate(
         &mut self,
         ctx: &egui::Context,
@@ -126,34 +130,39 @@ impl TranslatorUi {
         from_auto: bool,
     ) {
         let now = ctx.input(|i| i.time);
-        match read_wp8_dialogue_text(ver) {
-            Ok(jp) => {
-                if jp.is_empty() {
-                    if !from_auto {
-                        self.status_msg = Some((
-                            "記憶體對話緩衝目前無文字（請先在遊戲中顯示對話）".to_string(),
-                            false,
-                            now + 3.0,
-                        ));
-                    }
-                    return;
-                }
+        match self.dialogue_watcher.poll(ver, from_auto) {
+            Ok(Some(hit)) => {
+                let jp = hit.text;
                 if from_auto && jp == self.last_seen_jp {
                     return;
                 }
                 self.last_seen_jp = jp.clone();
                 self.last_raw_jp = jp.clone();
+                self.last_raw_addr = Some(hit.addr);
 
                 // 命中快取直接顯示，不消耗 API 額度
                 if let Some(cached) = self.text_cache.get(&jp).cloned() {
                     self.display_text = cached.clone();
                     self.push_history("記憶體對話(快取)".to_string(), cached);
-                    self.status_msg =
-                        Some(("記憶體對話翻譯完成（快取）".to_string(), true, now + 2.0));
+                    self.status_msg = Some((
+                        format!("記憶體對話翻譯完成（快取・0x{:08X}）", hit.addr),
+                        true,
+                        now + 2.0,
+                    ));
                     return;
                 }
 
                 self.start_text_translate(ctx, jp, "記憶體對話".to_string());
+            }
+            Ok(None) => {
+                if !from_auto {
+                    self.status_msg = Some((
+                        "對話記憶體區段內暫無偵測到日文（可改用 Alt+1 / Alt+Q 截圖翻譯）"
+                            .to_string(),
+                        false,
+                        now + 3.5,
+                    ));
+                }
             }
             Err(e) => {
                 if !from_auto {
@@ -502,12 +511,18 @@ impl TranslatorUi {
 
                 if ui
                     .checkbox(&mut self.auto_mem_translate, "自動翻對話")
-                    .on_hover_text("開啟後每 0.35 秒偵測遊戲對話變動並自動翻譯（同句直接讀快取）")
+                    .on_hover_text("開啟後自動監聽 0xDC7000..0xDCF000，對話一換句即自動追蹤位址並翻譯")
                     .changed()
                 {
+                    self.dialogue_watcher.reset();
                     if self.auto_mem_translate {
                         self.last_seen_jp.clear();
                         self.last_mem_poll = 0.0;
+                        self.status_msg = Some((
+                            "已啟動自動監聽（下一句對話出現時將自動定位並翻譯）".to_string(),
+                            true,
+                            now + 3.0,
+                        ));
                     }
                 }
 
@@ -631,13 +646,18 @@ impl TranslatorUi {
                 if ui.button("清除").clicked() {
                     self.display_text.clear();
                     self.last_raw_jp.clear();
+                    self.last_raw_addr = None;
                 }
             });
 
             // 記憶體日文原文預覽
             if self.show_raw_jp && !self.last_raw_jp.is_empty() {
+                let raw_line = match self.last_raw_addr {
+                    Some(addr) => format!("原文 [0x{:08X}]：{}", addr, self.last_raw_jp),
+                    None => format!("原文：{}", self.last_raw_jp),
+                };
                 ui.label(
-                    egui::RichText::new(format!("原文：{}", self.last_raw_jp))
+                    egui::RichText::new(raw_line)
                         .size(13.5)
                         .color(egui::Color32::from_rgb(170, 195, 220)),
                 );
