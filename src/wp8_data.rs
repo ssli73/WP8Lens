@@ -461,7 +461,7 @@ pub struct DominanceStats {
     pub race_count: [u32; 3],
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HorseCategory {
     Race,
     Child,

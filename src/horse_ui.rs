@@ -8,7 +8,8 @@ use crate::wp8_data::{
 };
 use crate::wp8_mem::GameVersion;
 use crate::wp8_races::{
-    SERIES_LIST, SUMMIT_EUROPE, SUMMIT_USA, SeriesGroup, matches_race, matches_series,
+    HorseWinEstimate, RaceCpuPool, SERIES_LIST, SUMMIT_EUROPE, SUMMIT_USA, SeriesGroup,
+    build_race_cpu_pool, estimate_horse_win_rate, matches_race, matches_series, series_host_area,
 };
 use eframe::egui;
 use std::cmp::Ordering;
@@ -29,10 +30,11 @@ enum SortKey {
     InheritAttr,
     DreamMatch,
     StudFee,
+    WinRate,
 }
 
 impl SortKey {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Speed,
         Self::Stamina,
         Self::SubTotal,
@@ -46,6 +48,7 @@ impl SortKey {
         Self::InheritAttr,
         Self::DreamMatch,
         Self::StudFee,
+        Self::WinRate,
     ];
 
     fn label(self) -> &'static str {
@@ -63,6 +66,7 @@ impl SortKey {
             Self::InheritAttr => "繼承特性",
             Self::DreamMatch => "DM",
             Self::StudFee => "配種額",
+            Self::WinRate => "預估勝率",
         }
     }
 }
@@ -79,7 +83,13 @@ fn cmp_non_empty_str(a: &str, b: &str, desc: bool) -> Ordering {
     }
 }
 
-fn cmp_horse_by_key(a: &HorseRow, b: &HorseRow, key: SortKey, desc: bool) -> Ordering {
+fn cmp_horse_by_key(
+    a: &HorseRow,
+    b: &HorseRow,
+    key: SortKey,
+    desc: bool,
+    win_map: &HashMap<(HorseCategory, u32), HorseWinEstimate>,
+) -> Ordering {
     match key {
         SortKey::SubLine => cmp_non_empty_str(&a.family_line_name, &b.family_line_name, desc),
         SortKey::ParentLine => cmp_non_empty_str(&a.parent_line_name, &b.parent_line_name, desc),
@@ -89,6 +99,12 @@ fn cmp_horse_by_key(a: &HorseRow, b: &HorseRow, key: SortKey, desc: bool) -> Ord
                 1 => 2u8, // SP
                 2 => 1u8, // ST
                 _ => 0u8, // X
+            };
+            let win_bps = |h: &HorseRow| -> u32 {
+                win_map
+                    .get(&(h.category, h.id))
+                    .map(|w| (w.win_rate * 1000.0).round() as u32)
+                    .unwrap_or(0)
             };
             let ord = match key {
                 SortKey::Speed => a.abl.speed.cmp(&b.abl.speed),
@@ -106,6 +122,7 @@ fn cmp_horse_by_key(a: &HorseRow, b: &HorseRow, key: SortKey, desc: bool) -> Ord
                 }
                 SortKey::DreamMatch => a.is_dmatch_winner.cmp(&b.is_dmatch_winner),
                 SortKey::StudFee => a.stud_fee.cmp(&b.stud_fee),
+                SortKey::WinRate => win_bps(a).cmp(&win_bps(b)),
                 SortKey::SubLine | SortKey::ParentLine | SortKey::MareLine => Ordering::Equal,
             };
             if desc { ord.reverse() } else { ord }
@@ -185,6 +202,9 @@ pub struct HorseViewerUi {
     selected_summit_race_idx: usize,
     filter_race_gender: bool,
     filter_race_age: bool,
+    filter_cpu_same_region: bool,
+    win_pool_cache_key: Option<(u64, u8, usize, Option<usize>, u8, usize, bool, bool, bool)>,
+    win_pool_cache: Vec<RaceCpuPool>,
 
     // 配種模擬（一對多全場爆發力排行）
     breeding_base: Option<HorseRow>,
@@ -243,6 +263,9 @@ impl Default for HorseViewerUi {
             selected_summit_race_idx: 0,
             filter_race_gender: true,
             filter_race_age: true,
+            filter_cpu_same_region: true,
+            win_pool_cache_key: None,
+            win_pool_cache: Vec::new(),
             breeding_base: None,
             breeding_results: Vec::new(),
             breeding_selected_partner: None,
@@ -1100,6 +1123,12 @@ impl HorseViewerUi {
                                 ui.checkbox(&mut self.filter_race_gender, "套用性別限定");
                                 ui.checkbox(&mut self.filter_race_age, "套用年齡限定")
                                     .on_hover_text("僅套用於現役馬（2歲／3歲／3歲以上）；幼駒與種馬分頁不受限制");
+                                ui.checkbox(&mut self.filter_cpu_same_region, "電腦對手限賽區")
+                                    .on_hover_text("勾選時，日／美／歐地區賽只比對該賽區電腦馬；國際系列賽一律比對全球電腦馬");
+                                if ui.button("按勝率排序").clicked() {
+                                    self.sort_key_1 = SortKey::WinRate;
+                                    self.sort_desc_1 = true;
+                                }
                                 if ui.button("關閉篩選").clicked() {
                                     self.race_filter_mode = RaceFilterMode::None;
                                 }
@@ -1195,6 +1224,10 @@ impl HorseViewerUi {
                                 ui.checkbox(&mut self.filter_race_gender, "套用性別限定");
                                 ui.checkbox(&mut self.filter_race_age, "套用年齡限定")
                                     .on_hover_text("僅套用於現役馬（2歲／3歲／3歲以上）；幼駒與種馬分頁不受限制");
+                                if ui.button("按勝率排序").clicked() {
+                                    self.sort_key_1 = SortKey::WinRate;
+                                    self.sort_desc_1 = true;
+                                }
                                 if ui.button("關閉篩選").clicked() {
                                     self.race_filter_mode = RaceFilterMode::None;
                                 }
@@ -1230,6 +1263,87 @@ impl HorseViewerUi {
                         });
                 }
                 RaceFilterMode::None => {}
+            }
+
+            // 更新所選賽程的符合資格電腦馬戰力池快取（僅在版本資料或賽程條件變動時重算）
+            if self.race_filter_mode != RaceFilterMode::None {
+                let pool_key = (
+                    self.snapshot_rev,
+                    self.race_filter_mode as u8,
+                    self.selected_series_idx,
+                    self.selected_series_race_idx,
+                    self.summit_region as u8,
+                    self.selected_summit_race_idx,
+                    self.filter_race_gender,
+                    self.filter_race_age,
+                    self.filter_cpu_same_region,
+                );
+                if self.win_pool_cache_key != Some(pool_key) {
+                    let pools = if let Some(snap) = &self.snapshot {
+                        let mut v = Vec::new();
+                        match self.race_filter_mode {
+                            RaceFilterMode::Series => {
+                                if let Some(series) = SERIES_LIST.get(self.selected_series_idx) {
+                                    let host_area = series_host_area(series);
+                                    let cpu_area = if self.filter_cpu_same_region {
+                                        host_area
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(ri) = self.selected_series_race_idx {
+                                        if let Some(race) = series.races.get(ri) {
+                                            v.push(build_race_cpu_pool(
+                                                &snap.race_horses,
+                                                race,
+                                                host_area,
+                                                cpu_area,
+                                                self.filter_race_gender,
+                                                self.filter_race_age,
+                                            ));
+                                        }
+                                    } else {
+                                        for race in series.races {
+                                            v.push(build_race_cpu_pool(
+                                                &snap.race_horses,
+                                                race,
+                                                host_area,
+                                                cpu_area,
+                                                self.filter_race_gender,
+                                                self.filter_race_age,
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            RaceFilterMode::Summit => {
+                                let summit_races = match self.summit_region {
+                                    SummitRegion::Europe => SUMMIT_EUROPE,
+                                    SummitRegion::Usa => SUMMIT_USA,
+                                };
+                                let host_area = match self.summit_region {
+                                    SummitRegion::Europe => Some(2),
+                                    SummitRegion::Usa => Some(1),
+                                };
+                                if let Some(race) = summit_races.get(self.selected_summit_race_idx) {
+                                    v.push(build_race_cpu_pool(
+                                        &snap.race_horses,
+                                        race,
+                                        host_area,
+                                        None, // 世界頂上決戰比對全球符合資格電腦馬
+                                        self.filter_race_gender,
+                                        self.filter_race_age,
+                                    ));
+                                }
+                            }
+                            RaceFilterMode::None => {}
+                        }
+                        v
+                    } else {
+                        Vec::new()
+                    };
+                    self.win_pool_cache = pools;
+                    self.win_pool_cache_key = Some(pool_key);
+                }
             }
 
             // 篩選與排序
@@ -1357,25 +1471,47 @@ impl HorseViewerUi {
                 }
             }
 
+                        let show_win_rate =
+                self.race_filter_mode != RaceFilterMode::None && !self.win_pool_cache.is_empty();
+            let mut win_map: HashMap<(HorseCategory, u32), HorseWinEstimate> = HashMap::new();
+            if show_win_rate {
+                for &h in &rows {
+                    win_map.insert(
+                        (h.category, h.id),
+                        estimate_horse_win_rate(h, &self.win_pool_cache),
+                    );
+                }
+            }
+
             rows.sort_by(|a, b| {
-                let mut ord = cmp_horse_by_key(a, b, self.sort_key_1, self.sort_desc_1);
+                let mut ord = cmp_horse_by_key(a, b, self.sort_key_1, self.sort_desc_1, &win_map);
                 if ord == Ordering::Equal {
                     if let Some(k2) = self.sort_key_2 {
-                        ord = cmp_horse_by_key(a, b, k2, self.sort_desc_2);
+                        ord = cmp_horse_by_key(a, b, k2, self.sort_desc_2, &win_map);
                     }
                 }
                 if ord == Ordering::Equal {
                     if let Some(k3) = self.sort_key_3 {
-                        ord = cmp_horse_by_key(a, b, k3, self.sort_desc_3);
+                        ord = cmp_horse_by_key(a, b, k3, self.sort_desc_3, &win_map);
                     }
                 }
                 ord.then_with(|| b.abl.speed.cmp(&a.abl.speed))
             });
 
-            // 狀態列（含右鍵複製成功即時回饋）
+            // 狀態列（含對比電腦馬頭數與右鍵複製成功即時回饋）
+            let cpu_cnt_max = self
+                .win_pool_cache
+                .iter()
+                .map(|p| p.total_cpu_count)
+                .max()
+                .unwrap_or(0);
             let status_line = match self.race_filter_mode {
                 RaceFilterMode::None => {
-                    format!("{} ｜ 顯示 {} 頭（馬名右鍵可複製貼入 Excel）", self.status, rows.len())
+                    format!(
+                        "{} ｜ 顯示 {} 頭（馬名右鍵可複製貼入 Excel）",
+                        self.status,
+                        rows.len()
+                    )
                 }
                 RaceFilterMode::Series => {
                     let s_name = SERIES_LIST
@@ -1386,10 +1522,11 @@ impl HorseViewerUi {
                         })
                         .unwrap_or_default();
                     format!(
-                        "{} ｜ 篩選【{}】符合 {} 頭（適距±200m＋場地＋性別＋年齡）",
+                        "{} ｜ 篩選【{}】符合 {} 頭 ｜ 對比符合資格電腦馬 {} 頭",
                         self.status,
                         s_name,
-                        rows.len()
+                        rows.len(),
+                        cpu_cnt_max
                     )
                 }
                 RaceFilterMode::Summit => {
@@ -1406,14 +1543,16 @@ impl HorseViewerUi {
                         SummitRegion::Usa => "米国",
                     };
                     format!(
-                        "{} ｜ 篩選【世界頂上決戦({})・{}】符合 {} 頭（適距±200m＋場地＋性別＋年齡）",
+                        "{} ｜ 篩選【世界頂上決戦({})・{}】符合 {} 頭 ｜ 對比符合資格電腦馬 {} 頭",
                         self.status,
                         reg,
                         r_name,
-                        rows.len()
+                        rows.len(),
+                        cpu_cnt_max
                     )
                 }
             };
+
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     egui::RichText::new(status_line)
@@ -1469,11 +1608,20 @@ impl HorseViewerUi {
                 .min_scrolled_height(table_h)
                 .max_height(table_h)
                 .show(ui, |ui| {
-                    egui::Grid::new(("wp8_horse_grid", self.category as u8))
+                    egui::Grid::new(("wp8_horse_grid", self.category as u8, show_win_rate))
                         .striped(true)
                         .spacing([12.0, 5.0])
                         .show(ui, |ui| {
-                            for h in ["馬名", "齡", "性", "地區"] {
+                            ui.label(egui::RichText::new("馬名").strong());
+                            if show_win_rate {
+                                let hdr_txt = if self.win_pool_cache.len() > 1 {
+                                    "均勝率"
+                                } else {
+                                    "預估勝率"
+                                };
+                                ui.label(egui::RichText::new(hdr_txt).strong());
+                            }
+                            for h in ["齡", "性", "地區"] {
                                 ui.label(egui::RichText::new(h).strong());
                             }
                             if show_farm {
@@ -1542,6 +1690,60 @@ impl HorseViewerUi {
                                         h.mare_line_name
                                     );
                                     copied_notice = Some((h.name.clone(), tsv));
+                                }
+
+                                if show_win_rate {
+                                    if let Some(est) = win_map.get(&(h.category, h.id)) {
+                                        let wr_col = if est.win_rate >= 60.0 {
+                                            egui::Color32::from_rgb(90, 235, 130)
+                                        } else if est.win_rate >= 30.0 {
+                                            egui::Color32::from_rgb(255, 215, 95)
+                                        } else if est.win_rate >= 10.0 {
+                                            egui::Color32::from_rgb(135, 210, 255)
+                                        } else {
+                                            egui::Color32::GRAY
+                                        };
+                                        let mut tip = format!(
+                                            "綜合戰力：{:.1}｜對上符合資格電腦馬排名：第 {} / {} 頭（取最強 15 頭模擬出賽）",
+                                            est.avg_power, est.rank_vs_cpu, est.total_cpu
+                                        );
+                                        if let Some(sweep) = est.sweep_rate {
+                                            tip.push_str(&format!(
+                                                "\n全制霸預估機率：{:.1}%",
+                                                sweep
+                                            ));
+                                            let detail: Vec<String> = est
+                                                .per_race
+                                                .iter()
+                                                .map(|(rn, r)| format!("{} {:.1}%", rn, r))
+                                                .collect();
+                                            tip.push_str(&format!(
+                                                "\n各場勝率：{}",
+                                                detail.join(" / ")
+                                            ));
+                                        }
+                                        if !est.top3_rivals.is_empty() {
+                                            let rivals_str: Vec<String> = est
+                                                .top3_rivals
+                                                .iter()
+                                                .map(|(name, sp, pw)| {
+                                                    format!("{} (SP{}・戰力{:.1})", name, sp, pw)
+                                                })
+                                                .collect();
+                                            tip.push_str(&format!(
+                                                "\n最強電腦對手：{}",
+                                                rivals_str.join("、")
+                                            ));
+                                        }
+                                        ui.colored_label(
+                                            wr_col,
+                                            egui::RichText::new(format!("{:.1}%", est.win_rate))
+                                                .strong(),
+                                        )
+                                        .on_hover_text(tip);
+                                    } else {
+                                        ui.label("-");
+                                    }
                                 }
 
                                 ui.label(format!("{}", h.age));

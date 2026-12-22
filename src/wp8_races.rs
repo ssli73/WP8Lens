@@ -1295,3 +1295,289 @@ pub fn matches_series(
             .all(|r| matches_race(h, r, filter_gender, filter_age))
     }
 }
+
+// ============================================================================
+// 賽程預估勝率計算（與所有符合資格的現役電腦馬比對）
+// ============================================================================
+
+#[derive(Clone)]
+pub struct CpuRivalSummary {
+    pub id: u32,
+    pub name: String,
+    pub speed: u32,
+    pub power: f64,
+}
+
+#[derive(Clone)]
+pub struct RaceCpuPool {
+    pub race_name: &'static str,
+    pub race: RaceSpec,
+    pub host_area: Option<usize>,
+    pub total_cpu_count: usize,
+    pub all_cpu_powers_desc: Vec<f64>,
+    pub top_rivals: Vec<CpuRivalSummary>,
+}
+
+#[derive(Clone)]
+pub struct HorseWinEstimate {
+    pub win_rate: f64,
+    pub sweep_rate: Option<f64>,
+    pub avg_power: f64,
+    pub rank_vs_cpu: usize,
+    pub total_cpu: usize,
+    pub per_race: Vec<(&'static str, f64)>,
+    pub top3_rivals: Vec<(String, u32, f64)>,
+}
+
+/// 判斷系列賽的主辦地區（None 代表國際賽事，電腦對手涵蓋日／美／歐全球）
+pub fn series_host_area(series: &SeriesSpec) -> Option<usize> {
+    match series.group {
+        SeriesGroup::Japan => Some(0),
+        SeriesGroup::Usa => Some(1),
+        SeriesGroup::Europe => Some(2),
+        SeriesGroup::Series => match series.name {
+            "サマー2000" | "サマースプリント" | "サマーマイル" => Some(0),
+            _ => None,
+        },
+    }
+}
+
+/// 計算馬匹在指定賽事的綜合戰力分
+pub fn calc_race_power(h: &HorseRow, race: &RaceSpec, host_area: Option<usize>) -> f64 {
+    // 現役馬依目前成長度微調；幼駒／種馬分頁則以滿成長 100 估算巔峰戰力
+    let growth_factor = if h.category == HorseCategory::Race {
+        let g = h.growth_prog.min(100) as f64 / 100.0;
+        0.78 + 0.22 * g
+    } else {
+        1.0
+    };
+    let sp_score = (h.abl.speed as f64) * growth_factor * 1.50;
+
+    let sub_score = (h.abl.power as f64) * 0.55
+        + (h.abl.syunpatsu as f64) * 0.55
+        + (h.abl.konzyou as f64) * 0.55
+        + (h.abl.seishin as f64) * 0.35
+        + (h.abl.kashikosa as f64) * 0.30
+        + (h.abl.zyuunan as f64) * 0.25
+        + (h.abl.health as f64) * 0.15;
+
+    // 距離適性扣分（落於最適距離外時每 100m 扣 3.5 分）
+    let dist_penalty = if race.min_dist == 0 && race.max_dist == 0 {
+        0.0
+    } else {
+        let (d_min, d_max) = h.abl.distance_range();
+        let gap = if race.is_random_range {
+            if d_max < race.min_dist {
+                race.min_dist - d_max
+            } else if d_min > race.max_dist {
+                d_min - race.max_dist
+            } else {
+                0
+            }
+        } else {
+            let low_gap = d_min.saturating_sub(race.min_dist);
+            let high_gap = race.max_dist.saturating_sub(d_max);
+            low_gap.max(high_gap)
+        };
+        (gap as f64 / 100.0) * 3.5
+    };
+
+    // 萬能○（2）在泥地略弱於純泥地（1）或萬能（3）
+    let surface_penalty = if race.surface == TrackSurface::Dirt && h.abl.babatekisei == 2 {
+        1.5
+    } else {
+        0.0
+    };
+
+    let mask = h.abl.tokusei_mask;
+    let has_trait = |bit: u32| ((mask >> bit) & 1) != 0;
+    let mut trait_bonus = 0.0;
+
+    if has_trait(0) {
+        trait_bonus += 2.0; // 大舞台
+    }
+    if has_trait(5) && race.max_dist >= 2800 {
+        trait_bonus += 2.0; // 超長距離
+    }
+    if has_trait(8) && h.gender_zh == "牝" && race.gender == GenderLimit::Any {
+        trait_bonus += 1.5; // 巾幗不讓鬚眉
+    }
+    if race.min_dist > 0 && race.min_dist == race.max_dist {
+        if has_trait(18) && race.min_dist % 400 == 0 {
+            trait_bonus += 1.0; // 根幹距離
+        }
+        if has_trait(19) && race.min_dist % 400 != 0 {
+            trait_bonus += 1.0; // 非根幹距離
+        }
+    }
+    if has_trait(21) && h.abl.senpou <= 1 {
+        trait_bonus += 1.0; // 高速領放
+    }
+    if has_trait(22) && h.abl.senpou >= 3 {
+        trait_bonus += 1.2; // 直路爆發
+    }
+    if has_trait(23) {
+        trait_bonus += 0.8; // 狀態精調
+    }
+
+    if host_area.is_some_and(|ha| ha != h.area) {
+        if has_trait(7) {
+            trait_bonus += 1.5; // 海外遠征
+        } else {
+            let spirit_relief = (h.abl.seishin as f64 / 15.0) * 1.0;
+            trait_bonus -= (1.8 - spirit_relief).max(0.3);
+        }
+    }
+
+    sp_score + sub_score - dist_penalty - surface_penalty + trait_bonus
+}
+
+/// 針對單一賽事彙整所有符合資格的現役電腦馬戰力池
+pub fn build_race_cpu_pool(
+    race_horses: &[HorseRow],
+    race: &RaceSpec,
+    host_area: Option<usize>,
+    cpu_area_filter: Option<usize>,
+    filter_gender: bool,
+    filter_age: bool,
+) -> RaceCpuPool {
+    let mut cpu_entries: Vec<CpuRivalSummary> = race_horses
+        .iter()
+        .filter(|h| {
+            !h.is_retired
+                && !h.is_player_owned
+                && cpu_area_filter.map_or(true, |a| h.area == a)
+                && matches_race(h, race, filter_gender, filter_age)
+        })
+        .map(|h| CpuRivalSummary {
+            id: h.id,
+            name: h.name.clone(),
+            speed: h.abl.speed,
+            power: calc_race_power(h, race, host_area),
+        })
+        .collect();
+
+    cpu_entries.sort_by(|a, b| b.power.total_cmp(&a.power));
+
+    let total_cpu_count = cpu_entries.len();
+    let all_cpu_powers_desc: Vec<f64> = cpu_entries.iter().map(|e| e.power).collect();
+    // 保留前 16 強（若檢視對象本身為電腦馬，排除自己後仍可湊滿 15 頭對手）
+    cpu_entries.truncate(16);
+
+    RaceCpuPool {
+        race_name: race.name,
+        race: *race,
+        host_area,
+        total_cpu_count,
+        all_cpu_powers_desc,
+        top_rivals: cpu_entries,
+    }
+}
+
+fn single_race_win_prob(h: &HorseRow, pool: &RaceCpuPool) -> (f64, f64, usize) {
+    const TAU: f64 = 4.0;
+    const MAX_RIVALS: usize = 15;
+
+    let my_power = calc_race_power(h, &pool.race, pool.host_area);
+    let exclude_self_id = if !h.is_player_owned && h.category == HorseCategory::Race {
+        Some(h.id)
+    } else {
+        None
+    };
+
+    let rivals: Vec<f64> = pool
+        .top_rivals
+        .iter()
+        .filter(|r| exclude_self_id != Some(r.id))
+        .take(MAX_RIVALS)
+        .map(|r| r.power)
+        .collect();
+
+    let rank = pool.all_cpu_powers_desc.partition_point(|&p| p > my_power) + 1;
+
+    if rivals.is_empty() {
+        return (99.9, my_power, 1);
+    }
+
+    let max_p = rivals.iter().copied().fold(my_power, f64::max);
+    let my_w = ((my_power - max_p) / TAU).exp();
+    let total_w = my_w
+        + rivals
+            .iter()
+            .map(|&rp| ((rp - max_p) / TAU).exp())
+            .sum::<f64>();
+
+    let pct = ((my_w / total_w) * 100.0).clamp(0.1, 99.9);
+    (pct, my_power, rank)
+}
+
+/// 計算馬匹在單場賽道或系列全賽道中，對上所有符合資格電腦馬的預估勝率與對手明細
+pub fn estimate_horse_win_rate(h: &HorseRow, pools: &[RaceCpuPool]) -> HorseWinEstimate {
+    if pools.is_empty() {
+        return HorseWinEstimate {
+            win_rate: 0.0,
+            sweep_rate: None,
+            avg_power: 0.0,
+            rank_vs_cpu: 0,
+            total_cpu: 0,
+            per_race: Vec::new(),
+            top3_rivals: Vec::new(),
+        };
+    }
+
+    let mut per_race = Vec::with_capacity(pools.len());
+    let mut sum_rate = 0.0;
+    let mut prod_prob = 1.0;
+    let mut sum_power = 0.0;
+    let mut sum_rank = 0usize;
+    let mut max_cpu = 0usize;
+
+    let mut strongest_pool_idx = 0usize;
+    let mut strongest_top_power = f64::NEG_INFINITY;
+
+    for (idx, pool) in pools.iter().enumerate() {
+        let (rate, power, rank) = single_race_win_prob(h, pool);
+        per_race.push((pool.race_name, rate));
+        sum_rate += rate;
+        prod_prob *= rate / 100.0;
+        sum_power += power;
+        sum_rank += rank;
+        if pool.total_cpu_count > max_cpu {
+            max_cpu = pool.total_cpu_count;
+        }
+        if let Some(top) = pool.top_rivals.first() {
+            if top.power > strongest_top_power {
+                strongest_top_power = top.power;
+                strongest_pool_idx = idx;
+            }
+        }
+    }
+
+    let n = pools.len() as f64;
+    let exclude_self_id = if !h.is_player_owned && h.category == HorseCategory::Race {
+        Some(h.id)
+    } else {
+        None
+    };
+    let top3_rivals = pools[strongest_pool_idx]
+        .top_rivals
+        .iter()
+        .filter(|r| exclude_self_id != Some(r.id))
+        .take(3)
+        .map(|r| (r.name.clone(), r.speed, r.power))
+        .collect();
+
+    HorseWinEstimate {
+        win_rate: sum_rate / n,
+        sweep_rate: if pools.len() > 1 {
+            Some((prod_prob * 100.0).clamp(0.0, 99.9))
+        } else {
+            None
+        },
+        avg_power: sum_power / n,
+        rank_vs_cpu: (sum_rank + pools.len() / 2) / pools.len(),
+        total_cpu: max_cpu,
+        per_race,
+        top3_rivals,
+    }
+}
