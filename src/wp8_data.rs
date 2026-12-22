@@ -1267,6 +1267,7 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
     let mut sire_horses = Vec::new();
     let mut active_sires = Vec::new();
     let mut area_sire_totals = [0u32; 3];
+    let mut triple_crown_keys: HashSet<(String, Option<u32>, Option<u32>)> = HashSet::new();
 
     for (i, rec) in sire_raw.chunks_exact(addr.sire_table.rec_size).enumerate() {
         let w0 = u32_at(rec, 0);
@@ -1315,6 +1316,14 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
         let kana_name = resolve_name(&name_map, blood.name_left, blood.name_right, false);
         let hyaku_rank = hyaku_ranks.get(&kana_name).copied().unwrap_or(0);
         let is_dmatch_winner = dmatch_winners.contains(&kana_name);
+        if is_triple_crown {
+            triple_crown_keys.insert((
+                kana_name,
+                (blood.father_num != NULL_BLOOD_NUM).then_some(blood.father_num),
+                (blood.mother_num != NULL_BLOOD_NUM).then_some(blood.mother_num),
+            ));
+        }
+
         let (mare_rank, mare_line_name) = resolve_mare_info(&blood_entries, &mare_lines, &mares, blood_num);
 
         let is_retired = intai == 1 || intai == 2;
@@ -1418,6 +1427,13 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
         let kana_name = resolve_name(&name_map, blood.name_left, blood.name_right, false);
         let hyaku_rank = hyaku_ranks.get(&kana_name).copied().unwrap_or(0);
         let is_dmatch_winner = dmatch_winners.contains(&kana_name);
+        if is_triple_crown {
+            triple_crown_keys.insert((
+                kana_name,
+                (blood.father_num != NULL_BLOOD_NUM).then_some(blood.father_num),
+                (blood.mother_num != NULL_BLOOD_NUM).then_some(blood.mother_num),
+            ));
+        }
         let (mare_rank, mare_line_name) = resolve_mare_info(&blood_entries, &mare_lines, &mares, blood_num);
 
         let status_zh = match status {
@@ -1542,6 +1558,11 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
         let kana_name = resolve_name(&name_map, name_left, name_right, false);
         let hyaku_rank = hyaku_ranks.get(&kana_name).copied().unwrap_or(0);
         let is_dmatch_winner = dmatch_winners.contains(&kana_name);
+        let is_triple_crown = triple_crown_keys.contains(&(
+            kana_name,
+            (father_blood_num != NULL_BLOOD_NUM).then_some(father_blood_num),
+            (mother_blood_num != NULL_BLOOD_NUM).then_some(mother_blood_num),
+        ));
 
         let gender_zh = if senba == 1 && gender == 0 {
             "騸"
@@ -1581,7 +1602,7 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             stud_fee: 0,
             dam_price: 0,
             breed_career_years: 0,
-            is_triple_crown: false,
+            is_triple_crown,
             has_major_win: false,
             factors_text: String::new(),
             breeding_tag,

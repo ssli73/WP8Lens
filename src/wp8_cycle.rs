@@ -2348,11 +2348,13 @@ impl Cycle8Ui {
             });
 
             let dm_cnt = children.iter().filter(|c| c.is_dmatch_winner).count();
+            let tc_cnt = children.iter().filter(|c| c.is_triple_crown).count();
             ui.label(
                 egui::RichText::new(format!(
-                    "共 {} 頭（DM冠 {} 頭）｜排序：1.DM → 2.性別 → 3.年齡({}) → 4.SP",
+                    "共 {} 頭（DM冠 {} 頭・三冠 {} 頭）｜排序：1.DM → 2.性別 → 3.年齡({}) → 4.SP",
                     children.len(),
                     dm_cnt,
+                    tc_cnt,
                     if self.step5_age_desc { "高→低" } else { "低→高" }
                 ))
                 .size(13.0)
@@ -2381,6 +2383,7 @@ impl Cycle8Ui {
                             .show(ui, |ui| {
                                 for hdr in [
                                     "DM",
+                                    "三冠",
                                     "性別",
                                     "馬名",
                                     "狀態",
@@ -2400,6 +2403,15 @@ impl Cycle8Ui {
                                             egui::Color32::from_rgb(255, 215, 85),
                                             egui::RichText::new("O").strong(),
                                         );
+                                    } else {
+                                        ui.colored_label(egui::Color32::GRAY, "X");
+                                    }
+                                    if ch.is_triple_crown {
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(255, 165, 75),
+                                            egui::RichText::new("O").strong(),
+                                        )
+                                        .on_hover_text("曾獲三冠頭銜（含各國3冠／牝馬3冠／古馬3冠等）");
                                     } else {
                                         ui.colored_label(egui::Color32::GRAY, "X");
                                     }
