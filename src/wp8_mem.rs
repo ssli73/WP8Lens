@@ -13,7 +13,7 @@ impl GameVersion {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::V105 => "v1.05 (Steam 最新版)",
+            Self::V105 => "v1.05 / v1.06",
             Self::V104 => "v1.04",
             Self::V102 => "v1.02",
             Self::V101 => "v1.01",
