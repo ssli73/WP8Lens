@@ -1,7 +1,5 @@
 use crate::wp8_breeding::{OverallGrade, PairEval, evaluate_pair_full};
-use crate::wp8_data::{
-    HorseCategory, HorseRow, Wp8Snapshot, area_label_zh, farm_label_zh, is_player_farm,
-};
+use crate::wp8_data::{HorseCategory, HorseRow, Wp8Snapshot, area_label_zh, farm_label_zh, is_player_farm};
 use eframe::egui;
 use ini::Ini;
 use std::collections::{HashMap, HashSet};
@@ -67,11 +65,7 @@ impl SireRef {
         let mut it = raw.splitn(5, '|');
         let parse_opt = |s: &str| {
             let t = s.trim();
-            if t.is_empty() {
-                None
-            } else {
-                t.parse::<u32>().ok()
-            }
+            if t.is_empty() { None } else { t.parse::<u32>().ok() }
         };
         let blood_num = parse_opt(it.next()?);
         let father_blood_num = parse_opt(it.next()?);
@@ -261,10 +255,7 @@ impl Cycle8Ui {
                     self.active_slot = slot;
                 }
             }
-            if let Some(slot) = sec
-                .get("gen2ActiveSlot")
-                .and_then(|v| v.parse::<usize>().ok())
-            {
+            if let Some(slot) = sec.get("gen2ActiveSlot").and_then(|v| v.parse::<usize>().ok()) {
                 if slot < 8 {
                     self.gen2_active_slot = slot;
                 }
@@ -272,17 +263,12 @@ impl Cycle8Ui {
         }
         if let Some(sec) = conf.section(Some("LINES")) {
             for i in 0..8 {
-                self.parent_lines[i] = sec
-                    .get(format!("L{}", i))
-                    .and_then(|v| v.trim().parse::<u32>().ok());
+                self.parent_lines[i] = sec.get(format!("L{}", i)).and_then(|v| v.trim().parse::<u32>().ok());
             }
         }
         if let Some(sec) = conf.section(Some("PAIRING")) {
             for i in 0..8 {
-                if let Some(p) = sec
-                    .get(format!("P{}", i))
-                    .and_then(|v| v.trim().parse::<usize>().ok())
-                {
+                if let Some(p) = sec.get(format!("P{}", i)).and_then(|v| v.trim().parse::<usize>().ok()) {
                     if p < 8 && p != i {
                         self.pairing[i] = p;
                     }
@@ -291,10 +277,7 @@ impl Cycle8Ui {
         }
         if let Some(sec) = conf.section(Some("NEXT_PAIRING")) {
             for i in 0..8 {
-                if let Some(p) = sec
-                    .get(format!("NP{}", i))
-                    .and_then(|v| v.trim().parse::<usize>().ok())
-                {
+                if let Some(p) = sec.get(format!("NP{}", i)).and_then(|v| v.trim().parse::<usize>().ok()) {
                     if p < 8 && p != i {
                         self.next_pairing[i] = p;
                     }
@@ -333,9 +316,7 @@ impl Cycle8Ui {
             for i in 0..8 {
                 sec.set(
                     format!("L{}", i),
-                    self.parent_lines[i]
-                        .map(|v| v.to_string())
-                        .unwrap_or_default(),
+                    self.parent_lines[i].map(|v| v.to_string()).unwrap_or_default(),
                 );
             }
         }
@@ -354,10 +335,7 @@ impl Cycle8Ui {
         {
             let mut sec = conf.with_section(Some("NEXT_MARE_LINES"));
             for i in 0..8 {
-                sec.set(
-                    format!("NM{}", i),
-                    self.gen2_mare_lines[i].clone().unwrap_or_default(),
-                );
+                sec.set(format!("NM{}", i), self.gen2_mare_lines[i].clone().unwrap_or_default());
             }
         }
         {
@@ -365,10 +343,7 @@ impl Cycle8Ui {
             for i in 0..8 {
                 sec.set(
                     format!("S{}", i),
-                    self.current_sires[i]
-                        .as_ref()
-                        .map(SireRef::encode)
-                        .unwrap_or_default(),
+                    self.current_sires[i].as_ref().map(SireRef::encode).unwrap_or_default(),
                 );
             }
         }
@@ -377,10 +352,7 @@ impl Cycle8Ui {
             for i in 0..8 {
                 sec.set(
                     format!("N{}", i),
-                    self.next_sires[i]
-                        .as_ref()
-                        .map(SireRef::encode)
-                        .unwrap_or_default(),
+                    self.next_sires[i].as_ref().map(SireRef::encode).unwrap_or_default(),
                 );
             }
         }
@@ -395,11 +367,7 @@ impl Cycle8Ui {
         let mut promoted_names = Vec::new();
         let mut changed = false;
 
-        for slot_ref in self
-            .current_sires
-            .iter_mut()
-            .chain(self.next_sires.iter_mut())
-        {
+        for slot_ref in self.current_sires.iter_mut().chain(self.next_sires.iter_mut()) {
             let Some(sr) = slot_ref.as_mut() else {
                 continue;
             };
@@ -454,21 +422,13 @@ impl Cycle8Ui {
                 is_prospective: false,
             });
         }
-        if let Some(h) = snap
-            .race_horses
-            .iter()
-            .find(|h| h.gender_zh == "牡" && sr.matches_row(h))
-        {
+        if let Some(h) = snap.race_horses.iter().find(|h| h.gender_zh == "牡" && sr.matches_row(h)) {
             return Some(ResolvedSire {
                 row: h,
                 is_prospective: true,
             });
         }
-        if let Some(h) = snap
-            .child_horses
-            .iter()
-            .find(|h| h.gender_zh == "牡" && sr.matches_row(h))
-        {
+        if let Some(h) = snap.child_horses.iter().find(|h| h.gender_zh == "牡" && sr.matches_row(h)) {
             return Some(ResolvedSire {
                 row: h,
                 is_prospective: true,
@@ -480,9 +440,7 @@ impl Cycle8Ui {
     /// 取得指定槽位第一代種公馬的血統編號（用於強制過濾二代預選母馬的父親）
     fn gen1_sire_blood_num(&self, snap: &Wp8Snapshot, slot: usize) -> Option<u32> {
         let sr = self.current_sires[slot].as_ref()?;
-        self.resolve_sire(snap, sr)
-            .and_then(|r| r.row.blood_num)
-            .or(sr.blood_num)
+        self.resolve_sire(snap, sr).and_then(|r| r.row.blood_num).or(sr.blood_num)
     }
 
     fn sire_age_badge(age: u32) -> Option<(egui::Color32, &'static str)> {
@@ -643,16 +601,7 @@ impl Cycle8Ui {
         target_slot: usize,
         sire_area: Option<usize>,
     ) -> Vec<(String, u8, usize)> {
-        let all_daughters = self.collect_gen2_candidate_dams(
-            snap,
-            target_slot,
-            None,
-            None,
-            false,
-            false,
-            false,
-            true,
-        );
+        let all_daughters = self.collect_gen2_candidate_dams(snap, target_slot, None, None, false, false, false, true);
         let filtered_daughters = self.collect_gen2_candidate_dams(
             snap,
             target_slot,
@@ -667,9 +616,7 @@ impl Cycle8Ui {
         let mut map: HashMap<String, (u8, usize)> = HashMap::new();
         for d in all_daughters {
             if !d.mare_line_name.is_empty() {
-                let entry = map
-                    .entry(d.mare_line_name.clone())
-                    .or_insert((d.mare_rank, 0));
+                let entry = map.entry(d.mare_line_name.clone()).or_insert((d.mare_rank, 0));
                 if d.mare_rank > entry.0 {
                     entry.0 = d.mare_rank;
                 }
@@ -677,17 +624,12 @@ impl Cycle8Ui {
         }
         for d in filtered_daughters {
             if !d.mare_line_name.is_empty() {
-                let entry = map
-                    .entry(d.mare_line_name.clone())
-                    .or_insert((d.mare_rank, 0));
+                let entry = map.entry(d.mare_line_name.clone()).or_insert((d.mare_rank, 0));
                 entry.1 += 1;
             }
         }
 
-        let mut list: Vec<(String, u8, usize)> = map
-            .into_iter()
-            .map(|(name, (rank, cnt))| (name, rank, cnt))
-            .collect();
+        let mut list: Vec<(String, u8, usize)> = map.into_iter().map(|(name, (rank, cnt))| (name, rank, cnt)).collect();
         list.sort_by(|a, b| {
             (b.2 > 0)
                 .cmp(&(a.2 > 0))
@@ -752,143 +694,117 @@ impl Cycle8Ui {
             .min_scrolled_height(max_height)
             .max_height(max_height)
             .show(ui, |ui| {
-                egui::Grid::new(grid_id)
-                    .striped(true)
-                    .spacing([10.0, 4.0])
-                    .show(ui, |ui| {
-                        for hdr in ["#", "母馬名", "評價", "爆發力", "血活", "危險"] {
-                            ui.label(egui::RichText::new(hdr).strong());
+                egui::Grid::new(grid_id).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
+                    for hdr in ["#", "母馬名", "評價", "爆發力", "血活", "危險"] {
+                        ui.label(egui::RichText::new(hdr).strong());
+                    }
+                    if show_mare_line_col {
+                        ui.label(egui::RichText::new("牝系").strong());
+                    }
+                    for hdr in ["年齡／神之手・最後生育", "地區・所在牧場", "狀態", "SP/ST", "成立理論摘要"]
+                    {
+                        ui.label(egui::RichText::new(hdr).strong());
+                    }
+                    ui.end_row();
+
+                    for (rank, &(dam, ref ev)) in dam_ranked.iter().take(limit).enumerate() {
+                        let key = (dam.category, dam.id);
+                        let is_sel = *selected_dam_key == Some(key);
+                        if is_sel {
+                            selected = Some((dam, ev.clone()));
                         }
+                        ui.label(format!("{}", rank + 1));
+
+                        let disp_name = match dam.category {
+                            HorseCategory::Dam => dam.name.clone(),
+                            HorseCategory::Race => format!("[預] {}", dam.name),
+                            HorseCategory::Child => format!("[幼] {}", dam.name),
+                            HorseCategory::Sire => dam.name.clone(),
+                        };
+                        let resp = ui
+                            .selectable_label(is_sel, disp_name)
+                            .on_hover_text("左鍵選取明細｜右鍵複製「馬名 / 子系統 / 父系統 / 牝系」貼入 Excel");
+                        if resp.clicked() {
+                            *selected_dam_key = Some(key);
+                            selected = Some((dam, ev.clone()));
+                        }
+                        if resp.secondary_clicked() {
+                            copied = Some((
+                                dam.name.clone(),
+                                format!(
+                                    "{}\t{}\t{}\t{}",
+                                    dam.name, dam.family_line_name, dam.parent_line_name, dam.mare_line_name
+                                ),
+                            ));
+                        }
+
+                        let (gr, gg, gb) = ev.overall_grade.color_rgb();
+                        ui.colored_label(
+                            egui::Color32::from_rgb(gr, gg, gb),
+                            egui::RichText::new(ev.overall_grade.label()).strong(),
+                        )
+                        .on_hover_text(format!("綜合評分：{}", ev.overall_score));
+                        ui.colored_label(
+                            Self::exp_color(ev.explosion),
+                            egui::RichText::new(format!("{}", ev.explosion)).strong(),
+                        );
+                        ui.colored_label(Self::gen3_color(ev.gen3_parent_count), format!("{}/8", ev.gen3_parent_count));
+                        ui.colored_label(Self::risk_color(ev.risk), format!("{}", ev.risk));
+
                         if show_mare_line_col {
-                            ui.label(egui::RichText::new("牝系").strong());
+                            if dam.mare_line_name.is_empty() {
+                                ui.colored_label(egui::Color32::GRAY, "-");
+                            } else {
+                                let m_col = match dam.mare_rank {
+                                    2 => egui::Color32::from_rgb(255, 175, 210),
+                                    1 => egui::Color32::from_rgb(170, 220, 255),
+                                    _ => egui::Color32::LIGHT_GRAY,
+                                };
+                                ui.colored_label(m_col, &dam.mare_line_name);
+                            }
                         }
-                        for hdr in [
-                            "年齡／神之手・最後生育",
-                            "地區・所在牧場",
-                            "狀態",
-                            "SP/ST",
-                            "成立理論摘要",
-                        ] {
-                            ui.label(egui::RichText::new(hdr).strong());
-                        }
-                        ui.end_row();
 
-                        for (rank, &(dam, ref ev)) in dam_ranked.iter().take(limit).enumerate() {
-                            let key = (dam.category, dam.id);
-                            let is_sel = *selected_dam_key == Some(key);
-                            if is_sel {
-                                selected = Some((dam, ev.clone()));
-                            }
-                            ui.label(format!("{}", rank + 1));
-
-                            let disp_name = match dam.category {
-                                HorseCategory::Dam => dam.name.clone(),
-                                HorseCategory::Race => format!("[預] {}", dam.name),
-                                HorseCategory::Child => format!("[幼] {}", dam.name),
-                                HorseCategory::Sire => dam.name.clone(),
-                            };
-                            let resp = ui.selectable_label(is_sel, disp_name).on_hover_text(
-                                "左鍵選取明細｜右鍵複製「馬名 / 子系統 / 父系統 / 牝系」貼入 Excel",
-                            );
-                            if resp.clicked() {
-                                *selected_dam_key = Some(key);
-                                selected = Some((dam, ev.clone()));
-                            }
-                            if resp.secondary_clicked() {
-                                copied = Some((
-                                    dam.name.clone(),
-                                    format!(
-                                        "{}\t{}\t{}\t{}",
-                                        dam.name,
-                                        dam.family_line_name,
-                                        dam.parent_line_name,
-                                        dam.mare_line_name
-                                    ),
-                                ));
-                            }
-
-                            let (gr, gg, gb) = ev.overall_grade.color_rgb();
-                            ui.colored_label(
-                                egui::Color32::from_rgb(gr, gg, gb),
-                                egui::RichText::new(ev.overall_grade.label()).strong(),
-                            )
-                            .on_hover_text(format!("綜合評分：{}", ev.overall_score));
-                            ui.colored_label(
-                                Self::exp_color(ev.explosion),
-                                egui::RichText::new(format!("{}", ev.explosion)).strong(),
-                            );
-                            ui.colored_label(
-                                Self::gen3_color(ev.gen3_parent_count),
-                                format!("{}/8", ev.gen3_parent_count),
-                            );
-                            ui.colored_label(Self::risk_color(ev.risk), format!("{}", ev.risk));
-
-                            if show_mare_line_col {
-                                if dam.mare_line_name.is_empty() {
-                                    ui.colored_label(egui::Color32::GRAY, "-");
-                                } else {
-                                    let m_col = match dam.mare_rank {
-                                        2 => egui::Color32::from_rgb(255, 175, 210),
-                                        1 => egui::Color32::from_rgb(170, 220, 255),
-                                        _ => egui::Color32::LIGHT_GRAY,
-                                    };
-                                    ui.colored_label(m_col, &dam.mare_line_name);
-                                }
-                            }
-
-                            if dam.category == HorseCategory::Dam {
-                                if let Some((col, txt)) = Self::dam_age_badge(dam.age) {
-                                    ui.colored_label(col, format!("{}歲 {}", dam.age, txt));
-                                } else {
-                                    ui.label(format!("{}歲", dam.age));
-                                }
+                        if dam.category == HorseCategory::Dam {
+                            if let Some((col, txt)) = Self::dam_age_badge(dam.age) {
+                                ui.colored_label(col, format!("{}歲 {}", dam.age, txt));
                             } else {
                                 ui.label(format!("{}歲", dam.age));
                             }
-
-                            let loc = format!(
-                                "{}・{}",
-                                area_label_zh(dam.area),
-                                farm_label_zh(dam.abl.bokuzyou)
-                            );
-                            if dam.area != sire.area {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(255, 180, 95),
-                                    format!("⚠跨區 {}", loc),
-                                );
-                            } else {
-                                ui.label(loc);
-                            }
-
-                            let status_txt = match dam.category {
-                                HorseCategory::Dam => dam.extra_note.as_str(),
-                                HorseCategory::Race => {
-                                    if dam.is_retired {
-                                        "退役"
-                                    } else {
-                                        "現役(預備)"
-                                    }
-                                }
-                                HorseCategory::Child => "幼駒(預備)",
-                                HorseCategory::Sire => "-",
-                            };
-                            ui.label(status_txt);
-                            ui.label(format!("{}/{}", dam.abl.speed, dam.abl.stamina));
-                            ui.label(&ev.summary);
-                            ui.end_row();
+                        } else {
+                            ui.label(format!("{}歲", dam.age));
                         }
-                    });
+
+                        let loc = format!("{}・{}", area_label_zh(dam.area), farm_label_zh(dam.abl.bokuzyou));
+                        if dam.area != sire.area {
+                            ui.colored_label(egui::Color32::from_rgb(255, 180, 95), format!("⚠跨區 {}", loc));
+                        } else {
+                            ui.label(loc);
+                        }
+
+                        let status_txt = match dam.category {
+                            HorseCategory::Dam => dam.extra_note.as_str(),
+                            HorseCategory::Race => {
+                                if dam.is_retired {
+                                    "退役"
+                                } else {
+                                    "現役(預備)"
+                                }
+                            }
+                            HorseCategory::Child => "幼駒(預備)",
+                            HorseCategory::Sire => "-",
+                        };
+                        ui.label(status_txt);
+                        ui.label(format!("{}/{}", dam.abl.speed, dam.abl.stamina));
+                        ui.label(&ev.summary);
+                        ui.end_row();
+                    }
+                });
             });
 
         (selected, copied)
     }
 
-    fn render_suggestion_box(
-        ui: &mut egui::Ui,
-        title_prefix: &str,
-        next_label: &str,
-        sug: &PairingSuggestion,
-    ) -> bool {
+    fn render_suggestion_box(ui: &mut egui::Ui, title_prefix: &str, next_label: &str, sug: &PairingSuggestion) -> bool {
         let mut applied = false;
         ui.add_space(4.0);
         egui::Frame::group(ui.style())
@@ -910,12 +826,8 @@ impl Cycle8Ui {
                         .color(egui::Color32::from_rgb(255, 230, 125))
                         .strong(),
                     );
-                    let btn = egui::Button::new(
-                        egui::RichText::new("一鍵套用建議調整")
-                            .color(egui::Color32::WHITE)
-                            .strong(),
-                    )
-                    .fill(egui::Color32::from_rgb(30, 120, 175));
+                    let btn = egui::Button::new(egui::RichText::new("一鍵套用建議調整").color(egui::Color32::WHITE).strong())
+                        .fill(egui::Color32::from_rgb(30, 120, 175));
                     if ui.add(btn).clicked() {
                         applied = true;
                     }
@@ -1009,9 +921,7 @@ impl Cycle8Ui {
 
         for &dam in dams {
             if let Some(ev) = evaluate_pair_full(snap, sire, dam) {
-                if ev.gen3_parent_count > best_g3
-                    || (ev.gen3_parent_count == best_g3 && ev.explosion > best_exp)
-                {
+                if ev.gen3_parent_count > best_g3 || (ev.gen3_parent_count == best_g3 && ev.explosion > best_exp) {
                     best_g3 = ev.gen3_parent_count;
                     best_exp = ev.explosion;
                 }
@@ -1047,11 +957,8 @@ impl Cycle8Ui {
 
     fn build_step3_compat_matrix(&self, snap: &Wp8Snapshot) -> [[PairCellScore; 8]; 8] {
         let mut mat = [[PairCellScore::default(); 8]; 8];
-        let resolved: [Option<ResolvedSire<'_>>; 8] = std::array::from_fn(|i| {
-            self.current_sires[i]
-                .as_ref()
-                .and_then(|sr| self.resolve_sire(snap, sr))
-        });
+        let resolved: [Option<ResolvedSire<'_>>; 8] =
+            std::array::from_fn(|i| self.current_sires[i].as_ref().and_then(|sr| self.resolve_sire(snap, sr)));
 
         let slot_dams: [Vec<&HorseRow>; 8] = std::array::from_fn(|j| {
             let Some(line_id) = self.parent_lines[j] else {
@@ -1061,10 +968,7 @@ impl Cycle8Ui {
                 .dam_horses
                 .iter()
                 .filter(|d| {
-                    !d.is_retired
-                        && d.age <= 21
-                        && is_player_farm(d.abl.bokuzyou)
-                        && d.root_parent_line_id == Some(line_id)
+                    !d.is_retired && d.age <= 21 && is_player_farm(d.abl.bokuzyou) && d.root_parent_line_id == Some(line_id)
                 })
                 .collect();
             if !own.is_empty() {
@@ -1072,9 +976,7 @@ impl Cycle8Ui {
             } else {
                 snap.dam_horses
                     .iter()
-                    .filter(|d| {
-                        !d.is_retired && d.age <= 21 && d.root_parent_line_id == Some(line_id)
-                    })
+                    .filter(|d| !d.is_retired && d.age <= 21 && d.root_parent_line_id == Some(line_id))
                     .take(40)
                     .collect()
             }
@@ -1095,11 +997,7 @@ impl Cycle8Ui {
                         set.insert(x);
                     }
                     if let Some(other_s) = resolved[j].as_ref() {
-                        for x in snap
-                            .grandparent_root_lines(other_s.row)
-                            .into_iter()
-                            .flatten()
-                        {
+                        for x in snap.grandparent_root_lines(other_s.row).into_iter().flatten() {
                             set.insert(x);
                         }
                     }
@@ -1124,11 +1022,8 @@ impl Cycle8Ui {
         fallback_bloodline_if_empty: bool,
     ) -> [[PairCellScore; 8]; 8] {
         let mut mat = [[PairCellScore::default(); 8]; 8];
-        let resolved: [Option<ResolvedSire<'_>>; 8] = std::array::from_fn(|i| {
-            self.next_sires[i]
-                .as_ref()
-                .and_then(|sr| self.resolve_sire(snap, sr))
-        });
+        let resolved: [Option<ResolvedSire<'_>>; 8] =
+            std::array::from_fn(|i| self.next_sires[i].as_ref().and_then(|sr| self.resolve_sire(snap, sr)));
 
         for i in 0..8 {
             let Some(sire) = resolved[i].as_ref() else {
@@ -1158,9 +1053,7 @@ impl Cycle8Ui {
                 if dams.is_empty() {
                     if fallback_bloodline_if_empty {
                         // 若一代公馬於現行篩選條件下尚無符合母馬，先放寬成該一代公馬全部女兒；再無則以二代血脈估算
-                        let relaxed = self.collect_gen2_candidate_dams(
-                            snap, j, None, None, false, false, false, true,
-                        );
+                        let relaxed = self.collect_gen2_candidate_dams(snap, j, None, None, false, false, false, true);
                         if !relaxed.is_empty() {
                             let mut cell = Self::eval_dams_cell(snap, sire.row, &relaxed);
                             cell.dam_count = 0;
@@ -1171,11 +1064,7 @@ impl Cycle8Ui {
                                 set.insert(x);
                             }
                             if let Some(other_s) = resolved[j].as_ref() {
-                                for x in snap
-                                    .grandparent_root_lines(other_s.row)
-                                    .into_iter()
-                                    .flatten()
-                                {
+                                for x in snap.grandparent_root_lines(other_s.row).into_iter().flatten() {
                                     set.insert(x);
                                 }
                             }
@@ -1193,24 +1082,14 @@ impl Cycle8Ui {
         mat
     }
 
-    fn slot_parent_pair_masks_for(
-        &self,
-        snap: &Wp8Snapshot,
-        sires: &[Option<SireRef>; 8],
-    ) -> [u8; 8] {
+    fn slot_parent_pair_masks_for(&self, snap: &Wp8Snapshot, sires: &[Option<SireRef>; 8]) -> [u8; 8] {
         let mut masks = [0u8; 8];
         for i in 0..8 {
             let mut m = 1u8 << i;
             if let Some(sr) = sires[i].as_ref() {
                 if let Some(res) = self.resolve_sire(snap, sr) {
-                    if let Some(mr) = res
-                        .row
-                        .mother_blood_num
-                        .and_then(|mb| snap.root_parent_of_blood(mb))
-                    {
-                        if let Some(slot_idx) =
-                            self.parent_lines.iter().position(|&l| l == Some(mr))
-                        {
+                    if let Some(mr) = res.row.mother_blood_num.and_then(|mb| snap.root_parent_of_blood(mb)) {
+                        if let Some(slot_idx) = self.parent_lines.iter().position(|&l| l == Some(mr)) {
                             m |= 1u8 << slot_idx;
                         }
                     }
@@ -1222,11 +1101,10 @@ impl Cycle8Ui {
     }
 
     fn get_step3_data(&mut self, snap: &Wp8Snapshot) -> ([[PairCellScore; 8]; 8], [u8; 8]) {
-        let valid = self.step3_cache.as_ref().is_some_and(|c| {
-            c.sync_gen == self.sync_gen
-                && c.parent_lines == self.parent_lines
-                && c.sires == self.current_sires
-        });
+        let valid = self
+            .step3_cache
+            .as_ref()
+            .is_some_and(|c| c.sync_gen == self.sync_gen && c.parent_lines == self.parent_lines && c.sires == self.current_sires);
         if !valid {
             let mat = self.build_step3_compat_matrix(snap);
             let pair_masks = self.slot_parent_pair_masks_for(snap, &self.current_sires);
@@ -1286,8 +1164,7 @@ impl Cycle8Ui {
         let mut compat = [0u8; 8];
         for i in 0..8 {
             for k in 0..8 {
-                if k != i && (gp_masks[i] | gp_masks[k]) == 0xFF && (gp_masks[i] & gp_masks[k]) == 0
-                {
+                if k != i && (gp_masks[i] | gp_masks[k]) == 0xFF && (gp_masks[i] & gp_masks[k]) == 0 {
                     compat[i] |= 1u8 << k;
                 }
             }
@@ -1342,9 +1219,7 @@ impl Cycle8Ui {
         ) {
             if i == 8 {
                 let next_ok = usize::from(Cycle8Ui::check_next_gen_all_8(pair_masks, cur));
-                let kept = prefer_keep
-                    .map(|p| (0..8).filter(|&k| cur[k] == p[k]).count())
-                    .unwrap_or(0);
+                let kept = prefer_keep.map(|p| (0..8).filter(|&k| cur[k] == p[k]).count()).unwrap_or(0);
                 let sym = (0..8).filter(|&k| cur[cur[k]] == k).count();
                 let sc = (full8, sum_g3, next_ok, kept, sym, sum_exp);
                 if best_score.map_or(true, |b| sc > b) {
@@ -1449,11 +1324,7 @@ impl Cycle8Ui {
         self.notice = format!(
             "已完成 8 系自動配對：當代 {}/8 系達 8 血活{}",
             full8,
-            if next_ok {
-                "（下代可延續全 8 血活）"
-            } else {
-                ""
-            }
+            if next_ok { "（下代可延續全 8 血活）" } else { "" }
         );
         self.save_state();
     }
@@ -1495,19 +1366,9 @@ impl Cycle8Ui {
         prev_pairing: [usize; 8],
     ) {
         let (mat, pair_masks) = self.get_step3_data(snap);
-        let (perm, full8, next_ok) = Self::solve_best_pairing(
-            &mat,
-            &pair_masks,
-            Some((edited_slot, new_partner)),
-            Some(&prev_pairing),
-        );
-        self.suggestion = Some(Self::build_suggestion(
-            perm,
-            &self.pairing,
-            edited_slot,
-            full8,
-            next_ok,
-        ));
+        let (perm, full8, next_ok) =
+            Self::solve_best_pairing(&mat, &pair_masks, Some((edited_slot, new_partner)), Some(&prev_pairing));
+        self.suggestion = Some(Self::build_suggestion(perm, &self.pairing, edited_slot, full8, next_ok));
     }
 
     fn compute_gen2_suggestion_after_edit(
@@ -1519,28 +1380,15 @@ impl Cycle8Ui {
     ) {
         let mat = self.build_step7_compat_matrix(snap, false, true);
         let pair_masks = self.slot_parent_pair_masks_for(snap, &self.next_sires);
-        let (perm, full8, next_ok) = Self::solve_best_pairing(
-            &mat,
-            &pair_masks,
-            Some((edited_slot, new_partner)),
-            Some(&prev_pairing),
-        );
-        self.gen2_suggestion = Some(Self::build_suggestion(
-            perm,
-            &self.next_pairing,
-            edited_slot,
-            full8,
-            next_ok,
-        ));
+        let (perm, full8, next_ok) =
+            Self::solve_best_pairing(&mat, &pair_masks, Some((edited_slot, new_partner)), Some(&prev_pairing));
+        self.gen2_suggestion = Some(Self::build_suggestion(perm, &self.next_pairing, edited_slot, full8, next_ok));
     }
 
     fn record_copy(&mut self, ctx: &egui::Context, name: &str, tsv: String) {
         let now = ctx.input(|i| i.time);
         ctx.output_mut(|o| o.copied_text = tsv);
-        self.copy_feedback = Some((
-            format!("已複製【{}】（馬名 / 子系統 / 父系統 / 牝系）", name),
-            now + 3.0,
-        ));
+        self.copy_feedback = Some((format!("已複製【{}】（馬名 / 子系統 / 父系統 / 牝系）", name), now + 3.0));
         ctx.request_repaint();
     }
 
@@ -1593,9 +1441,15 @@ impl Cycle8Ui {
             .max_size(screen_size)
             .show(ctx, |ui| {
                 let style = ui.style_mut();
-                style.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(16.0));
-                style.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(15.0));
-                style.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(14.0));
+                style
+                    .text_styles
+                    .insert(egui::TextStyle::Body, egui::FontId::proportional(16.0));
+                style
+                    .text_styles
+                    .insert(egui::TextStyle::Button, egui::FontId::proportional(15.0));
+                style
+                    .text_styles
+                    .insert(egui::TextStyle::Small, egui::FontId::proportional(14.0));
 
                 let Some(snap) = snap_opt else {
                     ui.colored_label(
@@ -1615,13 +1469,19 @@ impl Cycle8Ui {
                     .count();
 
                 ui.horizontal_wrapped(|ui| {
-                    if ui.selectable_label(self.step == CycleStep::Step1Lines, "1. 選8親系統").clicked() {
+                    if ui
+                        .selectable_label(self.step == CycleStep::Step1Lines, "1. 選8親系統")
+                        .clicked()
+                    {
                         self.step = CycleStep::Step1Lines;
                         self.save_state();
                     }
                     ui.label("→");
                     if ui
-                        .add_enabled(lines_ok, egui::SelectableLabel::new(self.step == CycleStep::Step2Sires, "2. 選8系公馬"))
+                        .add_enabled(
+                            lines_ok,
+                            egui::SelectableLabel::new(self.step == CycleStep::Step2Sires, "2. 選8系公馬"),
+                        )
                         .clicked()
                     {
                         self.step = CycleStep::Step2Sires;
@@ -1629,7 +1489,10 @@ impl Cycle8Ui {
                     }
                     ui.label("→");
                     if ui
-                        .add_enabled(sires_ok, egui::SelectableLabel::new(self.step == CycleStep::Step3Pairing, "3. 8血活自動配對"))
+                        .add_enabled(
+                            sires_ok,
+                            egui::SelectableLabel::new(self.step == CycleStep::Step3Pairing, "3. 8血活自動配對"),
+                        )
                         .clicked()
                     {
                         self.step = CycleStep::Step3Pairing;
@@ -1743,11 +1606,9 @@ impl Cycle8Ui {
     }
 
     fn all_sires_resolved(&self, snap: &Wp8Snapshot) -> bool {
-        self.current_sires.iter().all(|opt| {
-            opt.as_ref()
-                .and_then(|sr| self.resolve_sire(snap, sr))
-                .is_some()
-        })
+        self.current_sires
+            .iter()
+            .all(|opt| opt.as_ref().and_then(|sr| self.resolve_sire(snap, sr)).is_some())
     }
 
     fn is_bijection(pairing: &[usize; 8]) -> bool {
@@ -1788,13 +1649,8 @@ impl Cycle8Ui {
             .striped(true)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                for hdr in [
-                    "槽位",
-                    "親系統選擇",
-                    "自家種公馬",
-                    "自家繁殖母馬(≤21歲)",
-                    "全場現役種公馬",
-                ] {
+                for hdr in ["槽位", "親系統選擇", "自家種公馬", "自家繁殖母馬(≤21歲)", "全場現役種公馬"]
+                {
                     ui.label(egui::RichText::new(hdr).strong());
                 }
                 ui.end_row();
@@ -1814,10 +1670,7 @@ impl Cycle8Ui {
                         .width(240.0)
                         .selected_text(selected_text)
                         .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_label(self.parent_lines[i].is_none(), "（未選擇）")
-                                .clicked()
-                            {
+                            if ui.selectable_label(self.parent_lines[i].is_none(), "（未選擇）").clicked() {
                                 self.parent_lines[i] = None;
                                 changed = true;
                             }
@@ -1830,15 +1683,8 @@ impl Cycle8Ui {
                                     .iter()
                                     .enumerate()
                                     .any(|(idx, &v)| idx != i && v == Some(*lid));
-                                let text = if used {
-                                    format!("{} [已選]", label)
-                                } else {
-                                    label.clone()
-                                };
-                                if ui
-                                    .selectable_label(self.parent_lines[i] == Some(*lid), text)
-                                    .clicked()
-                                {
+                                let text = if used { format!("{} [已選]", label) } else { label.clone() };
+                                if ui.selectable_label(self.parent_lines[i] == Some(*lid), text).clicked() {
                                     self.parent_lines[i] = Some(*lid);
                                     changed = true;
                                 }
@@ -1849,11 +1695,7 @@ impl Cycle8Ui {
                         let own_sires = snap
                             .sire_horses
                             .iter()
-                            .filter(|h| {
-                                !h.is_retired
-                                    && is_player_farm(h.abl.bokuzyou)
-                                    && h.root_parent_line_id == Some(lid)
-                            })
+                            .filter(|h| !h.is_retired && is_player_farm(h.abl.bokuzyou) && h.root_parent_line_id == Some(lid))
                             .count();
                         let own_dams = snap
                             .dam_horses
@@ -1904,10 +1746,7 @@ impl Cycle8Ui {
                 self.save_state();
             }
             if !valid {
-                ui.colored_label(
-                    egui::Color32::from_rgb(255, 130, 110),
-                    "請選滿 8 個不重複的親系統",
-                );
+                ui.colored_label(egui::Color32::from_rgb(255, 130, 110), "請選滿 8 個不重複的親系統");
             }
         });
     }
@@ -1965,17 +1804,14 @@ impl Cycle8Ui {
                             );
                             ui.label(snap.parent_line_display_name(line_id));
 
-                            let cur_resolved = self.current_sires[i]
-                                .as_ref()
-                                .and_then(|sr| self.resolve_sire(snap, sr));
+                            let cur_resolved = self.current_sires[i].as_ref().and_then(|sr| self.resolve_sire(snap, sr));
                             let mut cands: Vec<(&HorseRow, bool)> = snap
                                 .sire_horses
                                 .iter()
                                 .filter(|h| {
                                     !h.is_retired
                                         && h.root_parent_line_id == Some(line_id)
-                                        && (self.step2_include_npc
-                                            || is_player_farm(h.abl.bokuzyou))
+                                        && (self.step2_include_npc || is_player_farm(h.abl.bokuzyou))
                                 })
                                 .map(|h| (h, false))
                                 .collect();
@@ -1995,10 +1831,7 @@ impl Cycle8Ui {
                             let sel_label = match cur_resolved.as_ref() {
                                 Some(res) => format!(
                                     "{}（{}歲・SP{} ST{}）",
-                                    res.row.name,
-                                    res.row.age,
-                                    res.row.abl.speed,
-                                    res.row.abl.stamina
+                                    res.row.name, res.row.age, res.row.abl.speed, res.row.abl.stamina
                                 ),
                                 None => self.current_sires[i]
                                     .as_ref()
@@ -2036,9 +1869,9 @@ impl Cycle8Ui {
                                             cand.abl.speed,
                                             cand.abl.stamina
                                         );
-                                        let is_sel = cur_resolved.as_ref().is_some_and(|r| {
-                                            r.row.category == cand.category && r.row.id == cand.id
-                                        });
+                                        let is_sel = cur_resolved
+                                            .as_ref()
+                                            .is_some_and(|r| r.row.category == cand.category && r.row.id == cand.id);
                                         if ui.selectable_label(is_sel, lbl).clicked() {
                                             self.current_sires[i] = Some(SireRef::from_row(cand));
                                             changed = true;
@@ -2053,15 +1886,9 @@ impl Cycle8Ui {
                                     } else {
                                         "預備(現役)"
                                     };
-                                    ui.colored_label(
-                                        egui::Color32::from_rgb(140, 210, 255),
-                                        cat_txt,
-                                    );
+                                    ui.colored_label(egui::Color32::from_rgb(140, 210, 255), cat_txt);
                                 } else {
-                                    ui.colored_label(
-                                        egui::Color32::from_rgb(130, 230, 150),
-                                        "正式種牡",
-                                    );
+                                    ui.colored_label(egui::Color32::from_rgb(130, 230, 150), "正式種牡");
                                 }
                                 ui.label(format!(
                                     "{}・{}",
@@ -2104,10 +1931,7 @@ impl Cycle8Ui {
                 self.save_state();
             }
             if !ready {
-                ui.colored_label(
-                    egui::Color32::from_rgb(255, 130, 110),
-                    "請確認 8 個系統皆已選定有效公馬",
-                );
+                ui.colored_label(egui::Color32::from_rgb(255, 130, 110), "請確認 8 個系統皆已選定有效公馬");
             }
         });
     }
@@ -2117,12 +1941,10 @@ impl Cycle8Ui {
         let (mat, pair_masks) = self.get_step3_data(snap);
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                egui::RichText::new(
-                    "步驟 3：8 系配對規劃（手動修改任一系，系統即時建議其他系連動調整）",
-                )
-                .size(15.0)
-                .color(egui::Color32::from_rgb(255, 225, 130))
-                .strong(),
+                egui::RichText::new("步驟 3：8 系配對規劃（手動修改任一系，系統即時建議其他系連動調整）")
+                    .size(15.0)
+                    .color(egui::Color32::from_rgb(255, 225, 130))
+                    .strong(),
             );
             ui.separator();
             if ui.button("重新自動計算最佳 8 血活配對").clicked() {
@@ -2165,10 +1987,7 @@ impl Cycle8Ui {
                             .strong(),
                     );
 
-                    if let Some(res) = self.current_sires[i]
-                        .as_ref()
-                        .and_then(|sr| self.resolve_sire(snap, sr))
-                    {
+                    if let Some(res) = self.current_sires[i].as_ref().and_then(|sr| self.resolve_sire(snap, sr)) {
                         let tag = if res.is_prospective { "[預] " } else { "" };
                         ui.label(format!(
                             "{}{} ({}歲・{}・{})",
@@ -2186,18 +2005,11 @@ impl Cycle8Ui {
                     let cur_p_name = self.parent_lines[cur_p]
                         .map(|id| snap.parent_line_display_name(id))
                         .unwrap_or_default();
-                    let dup_warn = if target_counts[cur_p] > 1 {
-                        " ⚠重複"
-                    } else {
-                        ""
-                    };
+                    let dup_warn = if target_counts[cur_p] > 1 { " ⚠重複" } else { "" };
 
                     egui::ComboBox::from_id_source(format!("cycle8_pair_combo_{}", i))
                         .width(240.0)
-                        .selected_text(format!(
-                            "配 {} ({}){}",
-                            SLOT_LABELS[cur_p], cur_p_name, dup_warn
-                        ))
+                        .selected_text(format!("配 {} ({}){}", SLOT_LABELS[cur_p], cur_p_name, dup_warn))
                         .show_ui(ui, |ui| {
                             for j in 0..8 {
                                 if j == i {
@@ -2235,8 +2047,7 @@ impl Cycle8Ui {
             self.save_state();
         }
         if let Some(sug) = self.suggestion.clone() {
-            if Self::render_suggestion_box(ui, "連動調整建議", "下代 8 血活延續", &sug)
-            {
+            if Self::render_suggestion_box(ui, "連動調整建議", "下代 8 血活延續", &sug) {
                 self.pairing = sug.pairing;
                 self.suggestion = None;
                 self.notice = "已套用連動調整建議".to_string();
@@ -2246,9 +2057,7 @@ impl Cycle8Ui {
 
         ui.separator();
         let is_bij = Self::is_bijection(&self.pairing);
-        let cur_full8 = (0..8)
-            .filter(|&i| mat[i][self.pairing[i]].best_gen3 == 8)
-            .count();
+        let cur_full8 = (0..8).filter(|&i| mat[i][self.pairing[i]].best_gen3 == 8).count();
         let cur_next_ok = is_bij && Self::check_next_gen_all_8(&pair_masks, &self.pairing);
 
         ui.horizontal_wrapped(|ui| {
@@ -2274,11 +2083,7 @@ impl Cycle8Ui {
                     egui::RichText::new(format!(
                         "目前狀態：當代 {}/8 系達 8 血活{}",
                         cur_full8,
-                        if cur_next_ok {
-                            "｜下代可延續 8 血活"
-                        } else {
-                            ""
-                        }
+                        if cur_next_ok { "｜下代可延續 8 血活" } else { "" }
                     ))
                     .size(13.5)
                     .color(egui::Color32::LIGHT_GRAY),
@@ -2288,13 +2093,7 @@ impl Cycle8Ui {
     }
 
     // 步驟 4～6：母馬前 20 名 / 上方母馬所生全部子代（DM優先排序＋右鍵複製）/ 選下代與升格
-    fn show_step4_to_6(
-        &mut self,
-        ctx: &egui::Context,
-        ui: &mut egui::Ui,
-        snap: &Wp8Snapshot,
-        next_ready_count: usize,
-    ) {
+    fn show_step4_to_6(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, snap: &Wp8Snapshot, next_ready_count: usize) {
         ui.horizontal_wrapped(|ui| {
             for i in 0..8 {
                 let has_next = self.next_sires[i]
@@ -2351,12 +2150,9 @@ impl Cycle8Ui {
             }
 
             let promote_btn = egui::Button::new(
-                egui::RichText::new(format!(
-                    "⬆ 全部升格為第一代 ({}/8) → 回步驟2",
-                    next_ready_count
-                ))
-                .color(egui::Color32::WHITE)
-                .strong(),
+                egui::RichText::new(format!("⬆ 全部升格為第一代 ({}/8) → 回步驟2", next_ready_count))
+                    .color(egui::Color32::WHITE)
+                    .strong(),
             )
             .fill(if next_ready_count == 8 {
                 egui::Color32::from_rgb(195, 115, 20)
@@ -2377,9 +2173,7 @@ impl Cycle8Ui {
 
         let slot = self.active_slot;
         let target_slot = self.pairing[slot];
-        let (Some(sire_line_id), Some(dam_line_id)) =
-            (self.parent_lines[slot], self.parent_lines[target_slot])
-        else {
+        let (Some(sire_line_id), Some(dam_line_id)) = (self.parent_lines[slot], self.parent_lines[target_slot]) else {
             return;
         };
         let Some(sire_ref) = self.current_sires[slot].clone() else {
@@ -2450,11 +2244,7 @@ impl Cycle8Ui {
             self.dam_hide_retired,
             self.dam_same_area_only,
         );
-        let visible_dam_bloods: HashSet<u32> = dam_ranked
-            .iter()
-            .take(20)
-            .filter_map(|(d, _)| d.blood_num)
-            .collect();
+        let visible_dam_bloods: HashSet<u32> = dam_ranked.iter().take(20).filter_map(|(d, _)| d.blood_num).collect();
         let dam_table_h = (ui.available_height() - 395.0).max(170.0);
 
         let (selected_dam_eval, dam_copied) = Self::render_dam_ranking_table(
@@ -2529,9 +2319,7 @@ impl Cycle8Ui {
                             return false;
                         }
                     } else if self.dm_strict_maternal_line
-                        && h.mother_blood_num
-                            .and_then(|mb| snap.root_parent_of_blood(mb))
-                            != Some(dam_line_id)
+                        && h.mother_blood_num.and_then(|mb| snap.root_parent_of_blood(mb)) != Some(dam_line_id)
                     {
                         return false;
                     }
@@ -2565,11 +2353,7 @@ impl Cycle8Ui {
                     "共 {} 頭（DM冠 {} 頭）｜排序：1.DM → 2.性別 → 3.年齡({}) → 4.SP",
                     children.len(),
                     dm_cnt,
-                    if self.step5_age_desc {
-                        "高→低"
-                    } else {
-                        "低→高"
-                    }
+                    if self.step5_age_desc { "高→低" } else { "低→高" }
                 ))
                 .size(13.0)
                 .color(egui::Color32::from_rgb(160, 210, 245)),
@@ -2577,13 +2361,11 @@ impl Cycle8Ui {
 
             if children.is_empty() {
                 ui.label(
-                    egui::RichText::new(
-                        if self.step5_only_visible_dams && visible_dam_bloods.is_empty() {
-                            "目前上方無符合篩選條件的母馬。"
-                        } else {
-                            "目前查無符合條件的子代。"
-                        },
-                    )
+                    egui::RichText::new(if self.step5_only_visible_dams && visible_dam_bloods.is_empty() {
+                        "目前上方無符合篩選條件的母馬。"
+                    } else {
+                        "目前查無符合條件的子代。"
+                    })
                     .size(13.5)
                     .color(egui::Color32::GRAY),
                 );
@@ -2637,22 +2419,16 @@ impl Cycle8Ui {
                                     } else {
                                         ch.name.clone()
                                     };
-                                    let is_next_sel = self.next_sires[slot]
-                                        .as_ref()
-                                        .is_some_and(|sr| sr.matches_row(ch));
-                                    let name_resp =
-                                        ui.selectable_label(is_next_sel, disp_name).on_hover_text(
-                                            "右鍵複製「馬名 / 子系統 / 父系統 / 牝系」貼入 Excel",
-                                        );
+                                    let is_next_sel = self.next_sires[slot].as_ref().is_some_and(|sr| sr.matches_row(ch));
+                                    let name_resp = ui
+                                        .selectable_label(is_next_sel, disp_name)
+                                        .on_hover_text("右鍵複製「馬名 / 子系統 / 父系統 / 牝系」貼入 Excel");
                                     if name_resp.secondary_clicked() {
                                         copied_notice = Some((
                                             ch.name.clone(),
                                             format!(
                                                 "{}\t{}\t{}\t{}",
-                                                ch.name,
-                                                ch.family_line_name,
-                                                ch.parent_line_name,
-                                                ch.mare_line_name
+                                                ch.name, ch.family_line_name, ch.parent_line_name, ch.mare_line_name
                                             ),
                                         ));
                                     }
@@ -2683,18 +2459,9 @@ impl Cycle8Ui {
                                     };
                                     ui.label(cat_zh);
                                     ui.label(format!("{}歲", ch.age));
-                                    ui.label(format!(
-                                        "{}/{}/{}",
-                                        ch.abl.speed,
-                                        ch.abl.stamina,
-                                        ch.abl.sub_total()
-                                    ));
+                                    ui.label(format!("{}/{}/{}", ch.abl.speed, ch.abl.stamina, ch.abl.sub_total()));
                                     ui.label(&ch.mother_name);
-                                    ui.label(format!(
-                                        "{}・{}",
-                                        area_label_zh(ch.area),
-                                        farm_label_zh(ch.abl.bokuzyou)
-                                    ));
+                                    ui.label(format!("{}・{}", area_label_zh(ch.area), farm_label_zh(ch.abl.bokuzyou)));
 
                                     if ch.gender_zh == "牡" && !ch.is_retired {
                                         if ui.small_button("設為下代公馬").clicked() {
@@ -2709,8 +2476,7 @@ impl Cycle8Ui {
                     });
 
                 if let Some(sr) = set_next_from_child {
-                    self.notice =
-                        format!("已將「{}」設為 {} 系下一代公馬", sr.name, SLOT_LABELS[slot]);
+                    self.notice = format!("已將「{}」設為 {} 系下一代公馬", sr.name, SLOT_LABELS[slot]);
                     self.next_sires[slot] = Some(sr);
                     self.step7_cache = None;
                     self.gen2_suggestion = None;
@@ -2749,10 +2515,7 @@ impl Cycle8Ui {
             .chain(snap.child_horses.iter())
             .chain(snap.sire_horses.iter())
             .filter(|h| {
-                if h.gender_zh != "牡"
-                    || h.is_retired
-                    || h.root_parent_line_id != Some(sire_line_id)
-                {
+                if h.gender_zh != "牡" || h.is_retired || h.root_parent_line_id != Some(sire_line_id) {
                     return false;
                 }
                 if h.category == sire.category && h.id == sire.id {
@@ -2763,17 +2526,13 @@ impl Cycle8Ui {
                 }
                 let is_direct = sire_bn_opt.is_some()
                     && h.father_blood_num == sire_bn_opt
-                    && h.mother_blood_num
-                        .and_then(|mb| snap.root_parent_of_blood(mb))
-                        == Some(dam_line_id);
+                    && h.mother_blood_num.and_then(|mb| snap.root_parent_of_blood(mb)) == Some(dam_line_id);
                 !self.next_only_direct_offspring || is_direct
             })
             .map(|h| {
                 let is_direct = sire_bn_opt.is_some()
                     && h.father_blood_num == sire_bn_opt
-                    && h.mother_blood_num
-                        .and_then(|mb| snap.root_parent_of_blood(mb))
-                        == Some(dam_line_id);
+                    && h.mother_blood_num.and_then(|mb| snap.root_parent_of_blood(mb)) == Some(dam_line_id);
                 (h, is_direct)
             })
             .collect();
@@ -2784,17 +2543,11 @@ impl Cycle8Ui {
                 .then_with(|| b.0.abl.sub_total().cmp(&a.0.abl.sub_total()))
         });
 
-        let cur_next_resolved = self.next_sires[slot]
-            .as_ref()
-            .and_then(|sr| self.resolve_sire(snap, sr));
+        let cur_next_resolved = self.next_sires[slot].as_ref().and_then(|sr| self.resolve_sire(snap, sr));
         let cur_next_txt = match cur_next_resolved.as_ref() {
             Some(res) => format!(
                 "[{}] {} ({}歲・SP{} ST{})",
-                if res.is_prospective {
-                    "預備"
-                } else {
-                    "正式"
-                },
+                if res.is_prospective { "預備" } else { "正式" },
                 res.row.name,
                 res.row.age,
                 res.row.abl.speed,
@@ -2812,10 +2565,7 @@ impl Cycle8Ui {
                 .width(420.0)
                 .selected_text(cur_next_txt)
                 .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(self.next_sires[slot].is_none(), "（清除指定）")
-                        .clicked()
-                    {
+                    if ui.selectable_label(self.next_sires[slot].is_none(), "（清除指定）").clicked() {
                         self.next_sires[slot] = None;
                         next_changed = true;
                     }
@@ -2838,9 +2588,9 @@ impl Cycle8Ui {
                             cand.abl.sub_total(),
                             cand.mother_name
                         );
-                        let is_sel = cur_next_resolved.as_ref().is_some_and(|r| {
-                            r.row.category == cand.category && r.row.id == cand.id
-                        });
+                        let is_sel = cur_next_resolved
+                            .as_ref()
+                            .is_some_and(|r| r.row.category == cand.category && r.row.id == cand.id);
                         if ui.selectable_label(is_sel, lbl).clicked() {
                             self.next_sires[slot] = Some(SireRef::from_row(cand));
                             next_changed = true;
@@ -2864,10 +2614,7 @@ impl Cycle8Ui {
                 format!(
                     "{}:{}",
                     SLOT_LABELS[i],
-                    self.next_sires[i]
-                        .as_ref()
-                        .map(|sr| sr.name.as_str())
-                        .unwrap_or("未定")
+                    self.next_sires[i].as_ref().map(|sr| sr.name.as_str()).unwrap_or("未定")
                 )
             })
             .collect();
@@ -2879,13 +2626,7 @@ impl Cycle8Ui {
     }
 
     // 步驟 7：二代公馬挑選配合系與指定牝系（預選母馬父親強制為對應槽位的一代公馬）
-    fn show_step7_gen2(
-        &mut self,
-        ctx: &egui::Context,
-        ui: &mut egui::Ui,
-        snap: &Wp8Snapshot,
-        next_ready_count: usize,
-    ) {
+    fn show_step7_gen2(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, snap: &Wp8Snapshot, next_ready_count: usize) {
         let mut filter_changed = false;
         ui.horizontal_wrapped(|ui| {
             ui.label(
@@ -2895,20 +2636,11 @@ impl Cycle8Ui {
                     .strong(),
             );
             ui.separator();
+            filter_changed |= ui.checkbox(&mut self.gen2_only_player, "只看自家母馬").changed();
+            filter_changed |= ui.checkbox(&mut self.gen2_hide_retired, "隱藏引退與22歲以上").changed();
+            filter_changed |= ui.checkbox(&mut self.gen2_same_area_only, "只看同區").changed();
             filter_changed |= ui
-                .checkbox(&mut self.gen2_only_player, "只看自家母馬")
-                .changed();
-            filter_changed |= ui
-                .checkbox(&mut self.gen2_hide_retired, "隱藏引退與22歲以上")
-                .changed();
-            filter_changed |= ui
-                .checkbox(&mut self.gen2_same_area_only, "只看同區")
-                .changed();
-            filter_changed |= ui
-                .checkbox(
-                    &mut self.gen2_include_prospective_dams,
-                    "含現役/幼駒預備母馬",
-                )
+                .checkbox(&mut self.gen2_include_prospective_dams, "含現役/幼駒預備母馬")
                 .on_hover_text("一併納入一代公馬所生、尚未退役的現役牝馬與幼駒牝馬進行模擬")
                 .changed();
 
@@ -2981,10 +2713,7 @@ impl Cycle8Ui {
                         .map(|id| snap.parent_line_display_name(id))
                         .unwrap_or_default();
                     if ui
-                        .selectable_label(
-                            self.gen2_active_slot == i,
-                            format!("{} ({})", SLOT_LABELS[i], s_name),
-                        )
+                        .selectable_label(self.gen2_active_slot == i, format!("{} ({})", SLOT_LABELS[i], s_name))
                         .clicked()
                     {
                         self.gen2_active_slot = i;
@@ -2992,17 +2721,11 @@ impl Cycle8Ui {
                         self.save_state();
                     }
 
-                    let resolved = self.next_sires[i]
-                        .as_ref()
-                        .and_then(|sr| self.resolve_sire(snap, sr));
+                    let resolved = self.next_sires[i].as_ref().and_then(|sr| self.resolve_sire(snap, sr));
                     if let Some(res) = resolved.as_ref() {
                         ui.label(format!(
                             "{}{}{} ({}歲・SP{} ST{})",
-                            if res.is_prospective {
-                                "[預] "
-                            } else {
-                                "[種] "
-                            },
+                            if res.is_prospective { "[預] " } else { "[種] " },
                             if res.row.is_dmatch_winner { "🏆" } else { "" },
                             res.row.name,
                             res.row.age,
@@ -3010,10 +2733,7 @@ impl Cycle8Ui {
                             res.row.abl.stamina
                         ));
                     } else if let Some(sr) = self.next_sires[i].as_ref() {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(255, 130, 110),
-                            format!("⚠ 找不到：{}", sr.name),
-                        );
+                        ui.colored_label(egui::Color32::from_rgb(255, 130, 110), format!("⚠ 找不到：{}", sr.name));
                     } else {
                         ui.colored_label(egui::Color32::GRAY, "（尚未於步驟6指定）");
                     }
@@ -3022,18 +2742,11 @@ impl Cycle8Ui {
                     let cur_p_name = self.parent_lines[cur_p]
                         .map(|id| snap.parent_line_display_name(id))
                         .unwrap_or_default();
-                    let dup_warn = if target_counts[cur_p] > 1 {
-                        " ⚠重複"
-                    } else {
-                        ""
-                    };
+                    let dup_warn = if target_counts[cur_p] > 1 { " ⚠重複" } else { "" };
 
                     egui::ComboBox::from_id_source(format!("cycle8_gen2_pair_combo_{}", i))
                         .width(215.0)
-                        .selected_text(format!(
-                            "配 {} ({}){}",
-                            SLOT_LABELS[cur_p], cur_p_name, dup_warn
-                        ))
+                        .selected_text(format!("配 {} ({}){}", SLOT_LABELS[cur_p], cur_p_name, dup_warn))
                         .show_ui(ui, |ui| {
                             for j in 0..8 {
                                 if j == i {
@@ -3077,10 +2790,7 @@ impl Cycle8Ui {
                         .selected_text(cur_ml_txt)
                         .show_ui(ui, |ui| {
                             if ui
-                                .selectable_label(
-                                    self.gen2_mare_lines[i].is_none(),
-                                    "（不限・有無牝系皆可）",
-                                )
+                                .selectable_label(self.gen2_mare_lines[i].is_none(), "（不限・有無牝系皆可）")
                                 .clicked()
                             {
                                 if self.gen2_mare_lines[i].is_some() {
@@ -3097,8 +2807,7 @@ impl Cycle8Ui {
                                     _ => "",
                                 };
                                 let lbl = format!("{} ({}{}頭)", ml_name, badge, cnt);
-                                let is_sel =
-                                    self.gen2_mare_lines[i].as_deref() == Some(ml_name.as_str());
+                                let is_sel = self.gen2_mare_lines[i].as_deref() == Some(ml_name.as_str());
                                 if ui.selectable_label(is_sel, lbl).clicked() && !is_sel {
                                     self.gen2_mare_lines[i] = Some(ml_name.clone());
                                     self.gen2_active_slot = i;
@@ -3123,10 +2832,7 @@ impl Cycle8Ui {
                             Self::gen3_color(cell.top_gen3),
                             egui::RichText::new(format!("{}/8", cell.top_gen3)).strong(),
                         );
-                        ui.colored_label(
-                            Self::risk_color(cell.top_risk),
-                            format!("{}", cell.top_risk),
-                        );
+                        ui.colored_label(Self::risk_color(cell.top_risk), format!("{}", cell.top_risk));
                         ui.label(format!("{} 頭", cell.dam_count));
                     } else {
                         ui.label("-");
@@ -3159,8 +2865,7 @@ impl Cycle8Ui {
             self.save_state();
         }
         if let Some(sug) = self.gen2_suggestion.clone() {
-            if Self::render_suggestion_box(ui, "二代連動建議", "下下代 8 血活延續", &sug)
-            {
+            if Self::render_suggestion_box(ui, "二代連動建議", "下下代 8 血活延續", &sug) {
                 self.next_pairing = sug.pairing;
                 self.gen2_suggestion = None;
                 self.step7_cache = None;
@@ -3188,15 +2893,17 @@ impl Cycle8Ui {
 
         let slot = self.gen2_active_slot;
         let target_slot = self.next_pairing[slot];
-        let (Some(sire_line_id), Some(dam_line_id)) =
-            (self.parent_lines[slot], self.parent_lines[target_slot])
-        else {
+        let (Some(sire_line_id), Some(dam_line_id)) = (self.parent_lines[slot], self.parent_lines[target_slot]) else {
             return;
         };
         let Some(sire_ref) = self.next_sires[slot].clone() else {
             ui.colored_label(
                 egui::Color32::GRAY,
-                format!("【{}系・{}】尚未在步驟 6 指定二代公馬，請先點上方其他槽位檢視或回步驟 6 指定。", SLOT_LABELS[slot], snap.parent_line_display_name(sire_line_id)),
+                format!(
+                    "【{}系・{}】尚未在步驟 6 指定二代公馬，請先點上方其他槽位檢視或回步驟 6 指定。",
+                    SLOT_LABELS[slot],
+                    snap.parent_line_display_name(sire_line_id)
+                ),
             );
             return;
         };
@@ -3214,8 +2921,7 @@ impl Cycle8Ui {
             .map(|sr| sr.name.as_str())
             .unwrap_or("未指定一代公馬");
         let active_ml_filter = self.gen2_mare_lines[slot].clone();
-        let dam_ranked =
-            self.collect_gen2_ranked_dams(snap, sire, target_slot, active_ml_filter.as_deref());
+        let dam_ranked = self.collect_gen2_ranked_dams(snap, sire, target_slot, active_ml_filter.as_deref());
 
         let mut lower_ml_changed = false;
         ui.horizontal_wrapped(|ui| {
@@ -3243,8 +2949,7 @@ impl Cycle8Ui {
                 .color(egui::Color32::from_rgb(130, 215, 255))
                 .strong(),
             );
-            if self.gen2_mare_lines[slot].is_some() && ui.small_button("清除牝系篩選").clicked()
-            {
+            if self.gen2_mare_lines[slot].is_some() && ui.small_button("清除牝系篩選").clicked() {
                 self.gen2_mare_lines[slot] = None;
                 lower_ml_changed = true;
             }
@@ -3255,11 +2960,7 @@ impl Cycle8Ui {
             self.save_state();
         }
 
-        let limit = if self.gen2_show_all_dams {
-            dam_ranked.len()
-        } else {
-            20
-        };
+        let limit = if self.gen2_show_all_dams { dam_ranked.len() } else { 20 };
         let table_h = (ui.available_height() - 42.0).max(180.0);
         let (selected_dam_eval, copied_notice) = Self::render_dam_ranking_table(
             ui,

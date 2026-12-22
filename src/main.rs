@@ -20,12 +20,11 @@ use std::sync::{Arc, Mutex};
 use winapi::um::wingdi::{GetDeviceCaps, LOGPIXELSX};
 #[cfg(target_os = "windows")]
 use winapi::um::winuser::{
-    AttachThreadInput, BringWindowToTop, GWL_EXSTYLE, GetAsyncKeyState, GetCursorPos, GetDC,
-    GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowThreadProcessId, IsWindow,
-    ReleaseDC, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, ScreenToClient, SetForegroundWindow, SetWindowLongW, SetWindowPos,
-    VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    AttachThreadInput, BringWindowToTop, GWL_EXSTYLE, GetAsyncKeyState, GetCursorPos, GetDC, GetForegroundWindow,
+    GetSystemMetrics, GetWindowLongW, GetWindowThreadProcessId, IsWindow, ReleaseDC, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
+    SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, ScreenToClient, SetForegroundWindow, SetWindowLongW, SetWindowPos, VK_CONTROL,
+    VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN, WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 
 #[cfg(target_os = "windows")]
@@ -70,10 +69,7 @@ unsafe extern "system" {
         hwnd: winapi::shared::windef::HWND,
         dw_affinity: winapi::shared::minwindef::DWORD,
     ) -> winapi::shared::minwindef::BOOL;
-    fn SwitchToThisWindow(
-        hwnd: winapi::shared::windef::HWND,
-        f_alt_tab: winapi::shared::minwindef::BOOL,
-    );
+    fn SwitchToThisWindow(hwnd: winapi::shared::windef::HWND, f_alt_tab: winapi::shared::minwindef::BOOL);
 }
 
 #[cfg(target_os = "windows")]
@@ -135,11 +131,7 @@ fn get_system_dpi_scale() -> f32 {
         }
         let dpi = GetDeviceCaps(hdc, LOGPIXELSX);
         ReleaseDC(std::ptr::null_mut(), hdc);
-        if dpi > 0 {
-            (dpi as f32 / 96.0).max(0.5)
-        } else {
-            1.0
-        }
+        if dpi > 0 { (dpi as f32 / 96.0).max(0.5) } else { 1.0 }
     }
 }
 
@@ -155,18 +147,12 @@ fn setup_native_fonts(ctx: &egui::Context) {
             ("win_en", &["times.ttf"], true),
             ("win_cjk", &["msjh.ttc", "msyh.ttc", "mingliu.ttc"], true),
             ("win_intl", &["segoeui.ttf", "tahoma.ttf"], false),
-            (
-                "win_jp",
-                &["YuGothR.ttc", "meiryo.ttc", "msgothic.ttc"],
-                false,
-            ),
+            ("win_jp", &["YuGothR.ttc", "meiryo.ttc", "msgothic.ttc"], false),
         ];
 
         let mut primary_idx = 0;
         for &(name, candidates, as_primary) in font_groups {
-            let font_bytes = candidates
-                .iter()
-                .find_map(|file| std::fs::read(sys_font_dir.join(file)).ok());
+            let font_bytes = candidates.iter().find_map(|file| std::fs::read(sys_font_dir.join(file)).ok());
 
             if let Some(bytes) = font_bytes {
                 let mut font_data = egui::FontData::from_owned(bytes);
@@ -175,10 +161,7 @@ fn setup_native_fonts(ctx: &egui::Context) {
                 }
                 fonts.font_data.insert(name.to_owned(), font_data);
 
-                let prop = fonts
-                    .families
-                    .entry(egui::FontFamily::Proportional)
-                    .or_default();
+                let prop = fonts.families.entry(egui::FontFamily::Proportional).or_default();
                 if as_primary {
                     prop.insert(primary_idx, name.to_owned());
                     primary_idx += 1;
@@ -315,14 +298,8 @@ impl Wp8TranslatorApp {
         let origin_x = self.virtual_origin.0 as f32 / ppp;
         let origin_y = self.virtual_origin.1 as f32 / ppp;
         let tr_pos = self.last_rect.map(|r| r.min).unwrap_or(self.window_pos);
-        let horse_pos = self
-            .last_rect_horse
-            .map(|r| r.min)
-            .unwrap_or(self.horse_pos);
-        let cycle_pos = self
-            .last_rect_cycle
-            .map(|r| r.min)
-            .unwrap_or(self.cycle_pos);
+        let horse_pos = self.last_rect_horse.map(|r| r.min).unwrap_or(self.horse_pos);
+        let cycle_pos = self.last_rect_cycle.map(|r| r.min).unwrap_or(self.cycle_pos);
         config::save_window_positions(
             [tr_pos.x + origin_x, tr_pos.y + origin_y],
             [horse_pos.x + origin_x, horse_pos.y + origin_y],
@@ -446,18 +423,17 @@ impl eframe::App for Wp8TranslatorApp {
         // 處理全域快捷鍵（僅在前景為 WP8_2018.exe 或本工具時生效）
         #[cfg(target_os = "windows")]
         {
-            let (hk_toggle, hk_s1, hk_s2, hk_adhoc, hk_horse) =
-                if let Ok(mut s) = self.hit_test_state.lock() {
-                    (
-                        std::mem::take(&mut s.pending_toggle),
-                        std::mem::take(&mut s.pending_slot1),
-                        std::mem::take(&mut s.pending_slot2),
-                        std::mem::take(&mut s.pending_adhoc),
-                        std::mem::take(&mut s.pending_toggle_horse),
-                    )
-                } else {
-                    (false, false, false, false, false)
-                };
+            let (hk_toggle, hk_s1, hk_s2, hk_adhoc, hk_horse) = if let Ok(mut s) = self.hit_test_state.lock() {
+                (
+                    std::mem::take(&mut s.pending_toggle),
+                    std::mem::take(&mut s.pending_slot1),
+                    std::mem::take(&mut s.pending_slot2),
+                    std::mem::take(&mut s.pending_adhoc),
+                    std::mem::take(&mut s.pending_toggle_horse),
+                )
+            } else {
+                (false, false, false, false, false)
+            };
 
             if hk_toggle || hk_s1 || hk_s2 || hk_adhoc || hk_horse {
                 let fg_hwnd = unsafe { GetForegroundWindow() } as usize;
@@ -495,12 +471,10 @@ impl eframe::App for Wp8TranslatorApp {
             .frame(egui::Frame::none().fill(egui::Color32::TRANSPARENT))
             .show(ctx, |_ui| {
                 // 1. 翻譯助手視窗與全螢幕框選遮罩
-                if let Some(rect) = self.ui.show(
-                    ctx,
-                    &mut self.show_window,
-                    self.window_pos,
-                    self.horse_ui.version(),
-                ) {
+                if let Some(rect) = self
+                    .ui
+                    .show(ctx, &mut self.show_window, self.window_pos, self.horse_ui.version())
+                {
                     if !self.ui.is_selecting() && rect.width() > 20.0 && rect.height() > 20.0 {
                         if let Some(prev) = self.last_rect {
                             if (rect.min - prev.min).length_sq() > 0.25 {
@@ -581,8 +555,7 @@ impl eframe::App for Wp8TranslatorApp {
         let selecting_just_started = is_selecting && !self.prev_selecting;
         self.prev_selecting = is_selecting;
 
-        let force_interactive =
-            is_selecting || ctx.is_using_pointer() || ctx.memory(|mem| mem.any_popup_open());
+        let force_interactive = is_selecting || ctx.is_using_pointer() || ctx.memory(|mem| mem.any_popup_open());
 
         #[cfg(target_os = "windows")]
         {
@@ -601,9 +574,7 @@ impl eframe::App for Wp8TranslatorApp {
                 }
 
                 if selecting_just_started || force_interactive {
-                    let currently_ct = unsafe {
-                        (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT as i32) != 0
-                    };
+                    let currently_ct = unsafe { (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT as i32) != 0 };
                     if currently_ct {
                         set_click_through(hwnd, false, true);
                     }
@@ -623,11 +594,7 @@ impl eframe::App for Wp8TranslatorApp {
             }
         }
 
-        let repaint_ms = if force_interactive || self.ui.is_busy() {
-            16
-        } else {
-            50
-        };
+        let repaint_ms = if force_interactive || self.ui.is_busy() { 16 } else { 50 };
         ctx.request_repaint_after(std::time::Duration::from_millis(repaint_ms));
     }
 }
@@ -650,8 +617,7 @@ fn focus_overlay_window(hwnd: winapi::shared::windef::HWND) {
             0
         };
         let cur_tid = GetCurrentThreadId();
-        let attached =
-            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
         BringWindowToTop(hwnd);
         SetForegroundWindow(hwnd);
         if attached {
@@ -718,9 +684,7 @@ fn run_hit_test_loop(hwnd_addr: usize, shared: Arc<Mutex<HitTestState>>, ctx: eg
             let h_down = (GetAsyncKeyState(VK_KEY_H) as u16 & 0x8000) != 0;
 
             let now = std::time::Instant::now();
-            let cooled = last_trigger.map_or(true, |t| {
-                now.duration_since(t) >= std::time::Duration::from_millis(220)
-            });
+            let cooled = last_trigger.map_or(true, |t| now.duration_since(t) >= std::time::Duration::from_millis(220));
 
             if alt_only && cooled {
                 let mut fired = false;
@@ -774,8 +738,7 @@ fn run_hit_test_loop(hwnd_addr: usize, shared: Arc<Mutex<HitTestState>>, ctx: eg
             }
             prev_lmb_down = lmb_down;
 
-            let should_click_through =
-                !(pointer_in_overlay || force_interactive || dragging_overlay);
+            let should_click_through = !(pointer_in_overlay || force_interactive || dragging_overlay);
             let currently_ct = (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT as i32) != 0;
 
             if currently_ct != should_click_through {

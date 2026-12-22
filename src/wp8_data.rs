@@ -12,6 +12,38 @@ const PLAYER_OWNER_ID: u32 = 44;
 const NULL_MARE_LINE_NUM: u32 = 51_200;
 const MY_MARE_START_NUM: u32 = 50;
 const NULL_MARE_NUM: u32 = 55;
+const SANKAN_RACE_ID_LIST: [u32; 25] = [
+    2118, // 3冠
+    2119, // 牝馬3冠
+    2120, // 米国3冠
+    2121, // 欧州3冠
+    2137, // カナダ3冠
+    2268, // トリプルティアラ
+    2269, // 欧州オークス3冠
+    2270, // 仏国牝馬3冠
+    2272, // BHBサマートリプルC
+    2273, // BHBグランドスラム
+    2276, // 秋古馬3冠
+    2323, // 英国3冠
+    2324, // 英国牝馬3冠
+    2325, // 仏国3冠
+    2326, // 愛国3冠
+    2327, // 欧州牡馬マイル3冠
+    2328, // 欧州牝馬マイル3冠
+    2399, // 南関東3冠
+    2413, // ドイツ3冠
+    2766, // 春古馬3冠
+    2768, // 無敗3冠
+    2769, // 古馬王道完全制覇
+    2770, // 古馬王道制覇
+    2771, // 愛国牝馬3冠
+    2772, // 国内牝馬GI完全制覇
+];
+
+#[inline]
+fn is_sankan_race_id(race_id: u32) -> bool {
+    SANKAN_RACE_ID_LIST.contains(&race_id)
+}
 
 #[cfg(target_os = "windows")]
 #[link(name = "kernel32")]
@@ -33,20 +65,12 @@ fn decode_sjis_zstr(bytes: &[u8]) -> String {
         return String::new();
     }
     unsafe {
-        let wide_len =
-            MultiByteToWideChar(932, 0, bytes.as_ptr(), len as i32, std::ptr::null_mut(), 0);
+        let wide_len = MultiByteToWideChar(932, 0, bytes.as_ptr(), len as i32, std::ptr::null_mut(), 0);
         if wide_len <= 0 {
             return String::new();
         }
         let mut buf = vec![0u16; wide_len as usize];
-        let written = MultiByteToWideChar(
-            932,
-            0,
-            bytes.as_ptr(),
-            len as i32,
-            buf.as_mut_ptr(),
-            wide_len,
-        );
+        let written = MultiByteToWideChar(932, 0, bytes.as_ptr(), len as i32, buf.as_mut_ptr(), wide_len);
         if written <= 0 {
             return String::new();
         }
@@ -173,11 +197,7 @@ fn calc_inherit_attr(
         return (0, true);
     }
     let from_father = decision_sire_line_attribute(father_blood_num, mother_blood_num) == 1;
-    let src_bn = if from_father {
-        father_blood_num
-    } else {
-        mother_blood_num
-    };
+    let src_bn = if from_father { father_blood_num } else { mother_blood_num };
     let attr = blood_entries
         .get(src_bn as usize)
         .and_then(|b| family_lines.get(b.family_line_num as usize))
@@ -216,6 +236,7 @@ pub struct HorseAbility {
     pub seishin: u32,
     pub syunpatsu_old: u32, // 0..=3（3=S，供稻妻／疾風判定）
     pub konzyou_old: u32,   // 0..=3（3=S、<2=B以下）
+    pub kashikosa_old: u32, // 0..=3（2=A、3=S，供お笑い／お似合い判定）
     pub kodashi: u32,
     pub babatekisei: u32,
     pub seichougata: u32,
@@ -226,6 +247,7 @@ pub struct HorseAbility {
     pub senpou: u32,
     pub bokuzyou: u32,
     pub tokusei_mask: u32,
+    pub raw_words: [u32; 7],
 }
 
 impl HorseAbility {
@@ -235,6 +257,7 @@ impl HorseAbility {
         let w2 = u32_at(raw, 2);
         let w3 = u32_at(raw, 3);
         let w4 = u32_at(raw, 4);
+        let w5 = u32_at(raw, 5);
         let w6 = u32_at(raw, 6);
 
         Self {
@@ -243,6 +266,7 @@ impl HorseAbility {
             kodashi: bits(w0, 16, 0x0F),
             syunpatsu_old: bits(w0, 26, 0x03),
             konzyou_old: bits(w0, 28, 0x03),
+            kashikosa_old: bits(w0, 30, 0x03),
             babatekisei: bits(w1, 0, 0x03),
             seichougata: bits(w1, 2, 0x07),
             keiro: bits(w1, 8, 0x1F),
@@ -260,17 +284,12 @@ impl HorseAbility {
             konzyou: bits(w6, 16, 0x0F),
             kashikosa: bits(w6, 20, 0x0F),
             seishin: bits(w6, 24, 0x0F),
+            raw_words: [w0, w1, w2, w3, w4, w5, w6],
         }
     }
 
     pub fn sub_total(&self) -> u32 {
-        self.power
-            + self.syunpatsu
-            + self.konzyou
-            + self.zyuunan
-            + self.seishin
-            + self.kashikosa
-            + self.health
+        self.power + self.syunpatsu + self.konzyou + self.zyuunan + self.seishin + self.kashikosa + self.health
     }
 
     /// 計算適性距離區間（公尺）
@@ -494,7 +513,11 @@ pub struct HorseRow {
     pub is_dmatch_winner: bool, // 是否曾以自家所有馬於 Dream Match 奪冠
     pub inherit_attr: u8,       // 系統確立繼承特性：0=X(無), 1=SP, 2=ST
     pub inherit_from_father: bool,
-    pub stud_fee: u32, // 種公馬配種額（萬：tanetsuke * 50）
+    pub stud_fee: u32,           // 種公馬配種額（萬：tanetsuke * 50）
+    pub dam_price: u32,          // 繁殖母馬評價額（單位 100 萬，100 = 1 億）
+    pub breed_career_years: u32, // 種牡馬／繁殖母馬繁育年數（0 = 第 1 年）
+    pub is_triple_crown: bool,   // 是否具三冠主要勝鞍（供三冠配合 +4）
+    pub has_major_win: bool,     // 主要勝鞍非空（供お披露目配合 +2）
     pub factors_text: String,
     pub breeding_tag: &'static str,
     pub abl: HorseAbility,
@@ -503,6 +526,7 @@ pub struct HorseRow {
     pub fatigue: u32,     // 疲勞
     pub condition: u32,   // 狀態
     pub extra_note: String,
+    pub raw_rec_words: Vec<u32>,
 }
 
 pub struct Wp8Snapshot {
@@ -537,9 +561,7 @@ impl Wp8Snapshot {
         if line_num >= NULL_FAMILY_LINE_NUM {
             return None;
         }
-        self.family_lines
-            .get(line_num as usize)
-            .filter(|l| !l.name.is_empty())
+        self.family_lines.get(line_num as usize).filter(|l| !l.name.is_empty())
     }
 
     pub(crate) fn is_great_sire(&self, blood_num: u32) -> bool {
@@ -554,8 +576,7 @@ impl Wp8Snapshot {
         if sire_line >= NULL_FAMILY_LINE_NUM || partner_line >= NULL_FAMILY_LINE_NUM {
             return false;
         }
-        self.family_line(sire_line)
-            .is_some_and(|l| l.nicks.contains(&partner_line))
+        self.family_line(sire_line).is_some_and(|l| l.nicks.contains(&partner_line))
     }
 
     /// 回傳目前遊戲內所有已確立的親系統清單 (line_id, 顯示名稱)，依現役種公馬總數降冪排序
@@ -592,8 +613,7 @@ impl Wp8Snapshot {
 
     pub fn root_parent_of_blood(&self, blood_num: u32) -> Option<u32> {
         let b = self.blood_entry(blood_num)?;
-        self.family_line(b.family_line_num)
-            .map(|fl| fl.root_parent_num)
+        self.family_line(b.family_line_num).map(|fl| fl.root_parent_num)
     }
 
     /// 取得任意馬匹（含正式種馬與未退役現役／幼駒）的 2 代前 4 頭親系統編號 [父父, 父母, 母父, 母母]
@@ -641,12 +661,7 @@ impl Wp8Snapshot {
         if b.name_left == NULL_NAME_NUM {
             return None;
         }
-        Some(resolve_name(
-            &self.name_map,
-            b.name_left,
-            b.name_right,
-            b.display_en,
-        ))
+        Some(resolve_name(&self.name_map, b.name_left, b.name_right, b.display_en))
     }
 
     /// 計算指定血統編號（種公馬或其任一父系祖先）的日／美／歐／世界血統支配率
@@ -657,16 +672,15 @@ impl Wp8Snapshot {
         let target_entry = self.blood_entries.get(target_blood_num as usize)?;
         let target_name = self.resolve_blood_name(target_blood_num)?;
 
-        let (father_blood_num, father_name) = if target_entry.father_num != NULL_BLOOD_NUM
-            && target_entry.father_num != target_blood_num
-        {
-            match self.resolve_blood_name(target_entry.father_num) {
-                Some(fname) => (Some(target_entry.father_num), Some(fname)),
-                None => (None, None),
-            }
-        } else {
-            (None, None)
-        };
+        let (father_blood_num, father_name) =
+            if target_entry.father_num != NULL_BLOOD_NUM && target_entry.father_num != target_blood_num {
+                match self.resolve_blood_name(target_entry.father_num) {
+                    Some(fname) => (Some(target_entry.father_num), Some(fname)),
+                    None => (None, None),
+                }
+            } else {
+                (None, None)
+            };
 
         let mut sire_total_hyo = [0u32; 3];
         let mut sire_hit_hyo = [0u32; 3];
@@ -875,10 +889,7 @@ pub fn temperament_zh(v: u32) -> &'static str {
 // ----------------------------------------------------------------------------
 
 fn is_koei_kana(b: u8) -> bool {
-    (0x01..=0x56).contains(&b)
-        || (0xA2..=0xAB).contains(&b)
-        || (0xB6..=0xC5).contains(&b)
-        || b == 0xFE
+    (0x01..=0x56).contains(&b) || (0xA2..=0xAB).contains(&b) || (0xB6..=0xC5).contains(&b) || b == 0xFE
 }
 
 fn is_koei_english(b: u8) -> bool {
@@ -938,15 +949,9 @@ fn decode_koei_str(bytes: &[u8]) -> String {
 
 fn resolve_name(names: &HashMap<u32, NameEntry>, left: u32, right: u32, prefer_en: bool) -> String {
     let l = names.get(&left);
-    let r = if right != NULL_NAME_NUM {
-        names.get(&right)
-    } else {
-        None
-    };
+    let r = if right != NULL_NAME_NUM { names.get(&right) } else { None };
 
-    let use_en = prefer_en
-        && l.is_some_and(|e| !e.is_user && !e.english.is_empty())
-        && r.map_or(true, |e| !e.is_user);
+    let use_en = prefer_en && l.is_some_and(|e| !e.is_user && !e.english.is_empty()) && r.map_or(true, |e| !e.is_user);
 
     let mut out = match l {
         Some(e) if use_en => e.english.clone(),
@@ -1000,20 +1005,9 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
     // 1. 建立馬名對照表（系統名 + 玩家自訂名）
     let mut name_map: HashMap<u32, NameEntry> = HashMap::with_capacity(30_000);
     let sys_raw = reader.read_table(addr.sys_name_table)?;
-    for (i, rec) in sys_raw
-        .chunks_exact(addr.sys_name_table.rec_size)
-        .enumerate()
-    {
-        let kana_bytes: Vec<u8> = rec[0..31]
-            .iter()
-            .copied()
-            .filter(|&b| is_koei_kana(b))
-            .collect();
-        let en_bytes: Vec<u8> = rec[31..62]
-            .iter()
-            .copied()
-            .filter(|&b| is_koei_english(b))
-            .collect();
+    for (i, rec) in sys_raw.chunks_exact(addr.sys_name_table.rec_size).enumerate() {
+        let kana_bytes: Vec<u8> = rec[0..31].iter().copied().filter(|&b| is_koei_kana(b)).collect();
+        let en_bytes: Vec<u8> = rec[31..62].iter().copied().filter(|&b| is_koei_english(b)).collect();
         name_map.insert(
             i as u32,
             NameEntry {
@@ -1025,10 +1019,7 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
     }
 
     if let Ok(user_raw) = reader.read_table(addr.user_name_table) {
-        for (i, rec) in user_raw
-            .chunks_exact(addr.user_name_table.rec_size)
-            .enumerate()
-        {
+        for (i, rec) in user_raw.chunks_exact(addr.user_name_table.rec_size).enumerate() {
             if rec[0] != 0 {
                 let text = decode_koei_str(rec);
                 name_map.insert(
@@ -1044,9 +1035,7 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
     }
 
     // 史實馬名索引表（供幼駒顯示史實名）
-    let shizitsu_raw = reader
-        .read_table(addr.shizitsu_name_table)
-        .unwrap_or_default();
+    let shizitsu_raw = reader.read_table(addr.shizitsu_name_table).unwrap_or_default();
     let get_shizitsu_name_id = |idx: u32| -> Option<u32> {
         let off = idx as usize * 2;
         if off + 2 <= shizitsu_raw.len() {
@@ -1066,9 +1055,7 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
         }
         let off = idx as usize * addr.abl_table.rec_size;
         if off + addr.abl_table.rec_size <= abl_raw.len() {
-            Some(HorseAbility::from_bytes(
-                &abl_raw[off..off + addr.abl_table.rec_size],
-            ))
+            Some(HorseAbility::from_bytes(&abl_raw[off..off + addr.abl_table.rec_size]))
         } else {
             None
         }
@@ -1127,10 +1114,7 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
     // 歷代名馬 100 選（直接位址，每筆 0xDC bytes，馬名位於 byte 9..18）
     let mut hyaku_ranks: HashMap<String, u32> = HashMap::with_capacity(100);
     if let Ok(hyaku_raw) = reader.read_direct_table(addr.hyaku_table) {
-        for (i, rec) in hyaku_raw
-            .chunks_exact(addr.hyaku_table.rec_size)
-            .enumerate()
-        {
+        for (i, rec) in hyaku_raw.chunks_exact(addr.hyaku_table.rec_size).enumerate() {
             let kname = decode_koei_str(&rec[9..18]);
             if !kname.is_empty() {
                 hyaku_ranks.entry(kname).or_insert((i + 1) as u32);
@@ -1238,12 +1222,7 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
         if b.name_left == NULL_NAME_NUM {
             return String::new();
         }
-        resolve_name(
-            &name_map,
-            b.name_left,
-            b.name_right,
-            prefer_display && b.display_en,
-        )
+        resolve_name(&name_map, b.name_left, b.name_right, prefer_display && b.display_en)
     };
 
     let lookup_line_names = |lines: &[FamilyLineEntry], line_num: u32| -> (String, String) {
@@ -1271,17 +1250,16 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
         (sub_name, parent_name)
     };
 
-    let lookup_line_ids =
-        |lines: &[FamilyLineEntry], line_num: u32| -> (Option<u32>, Option<u32>) {
-            if line_num >= NULL_FAMILY_LINE_NUM {
-                return (None, None);
-            }
-            lines
-                .get(line_num as usize)
-                .filter(|fl| !fl.name.is_empty())
-                .map(|fl| (Some(fl.id), Some(fl.root_parent_num)))
-                .unwrap_or((None, None))
-        };
+    let lookup_line_ids = |lines: &[FamilyLineEntry], line_num: u32| -> (Option<u32>, Option<u32>) {
+        if line_num >= NULL_FAMILY_LINE_NUM {
+            return (None, None);
+        }
+        lines
+            .get(line_num as usize)
+            .filter(|fl| !fl.name.is_empty())
+            .map(|fl| (Some(fl.id), Some(fl.root_parent_num)))
+            .unwrap_or((None, None))
+    };
 
     // 3. 讀取種公馬與繁殖母馬
     let sire_raw = reader.read_table(addr.sire_table)?;
@@ -1295,6 +1273,17 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
         let w2 = u32_at(rec, 2);
         let w3 = u32_at(rec, 3);
         let w18 = u32_at(rec, 18);
+        let w8 = u32_at(rec, 8);
+        let w9 = u32_at(rec, 9);
+        let breed_career_years = bits(w0, 27, 0x1F);
+        let kachikuras = [
+            bits(w8, 0, 0x0FFF),
+            bits(w8, 12, 0x0FFF),
+            bits(w9, 0, 0x0FFF),
+            bits(w9, 12, 0x0FFF),
+        ];
+        let is_triple_crown = kachikuras.iter().any(|&k| is_sankan_race_id(k));
+        let has_major_win = kachikuras.iter().any(|&k| k != 0x0FFF);
         let tanetsuke = bits(w0, 20, 0x7F);
         let abl_num = bits(w2, 0, 0x7FFF);
         let intai = bits(w2, 30, 0x03);
@@ -1322,32 +1311,20 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             }
         }
 
-        let name = resolve_name(
-            &name_map,
-            blood.name_left,
-            blood.name_right,
-            blood.display_en,
-        );
+        let name = resolve_name(&name_map, blood.name_left, blood.name_right, blood.display_en);
         let kana_name = resolve_name(&name_map, blood.name_left, blood.name_right, false);
         let hyaku_rank = hyaku_ranks.get(&kana_name).copied().unwrap_or(0);
         let is_dmatch_winner = dmatch_winners.contains(&kana_name);
-        let (mare_rank, mare_line_name) =
-            resolve_mare_info(&blood_entries, &mare_lines, &mares, blood_num);
+        let (mare_rank, mare_line_name) = resolve_mare_info(&blood_entries, &mare_lines, &mares, blood_num);
 
         let is_retired = intai == 1 || intai == 2;
         let kodashi = abl.kodashi;
         let breeding_tag = abl.special_breeding_tag();
-        let (family_line_name, parent_line_name) =
-            lookup_line_names(&family_lines, blood.family_line_num);
-        let (sub_line_id, root_parent_line_id) =
-            lookup_line_ids(&family_lines, blood.family_line_num);
+        let (family_line_name, parent_line_name) = lookup_line_names(&family_lines, blood.family_line_num);
+        let (sub_line_id, root_parent_line_id) = lookup_line_ids(&family_lines, blood.family_line_num);
         let factors_text = format_factors_zh(blood.factor_left, blood.factor_right);
-        let (inherit_attr, inherit_from_father) = calc_inherit_attr(
-            &blood_entries,
-            &family_lines,
-            blood.father_num,
-            blood.mother_num,
-        );
+        let (inherit_attr, inherit_from_father) =
+            calc_inherit_attr(&blood_entries, &family_lines, blood.father_num, blood.mother_num);
 
         sire_horses.push(HorseRow {
             id: i as u32,
@@ -1374,6 +1351,10 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             inherit_attr,
             inherit_from_father,
             stud_fee: tanetsuke * 50,
+            dam_price: 0,
+            breed_career_years,
+            is_triple_crown,
+            has_major_win,
             factors_text,
             breeding_tag,
             abl,
@@ -1382,6 +1363,7 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             fatigue: 0,
             condition: 0,
             extra_note: format!("子出 {}", kodashi),
+            raw_rec_words: (0..19).map(|idx| u32_at(rec, idx)).collect(),
         });
     }
 
@@ -1401,9 +1383,16 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
     let mut active_dams = Vec::new();
 
     for (i, rec) in dam_raw.chunks_exact(addr.dam_table.rec_size).enumerate() {
+        let w0 = u32_at(rec, 0);
         let w1 = u32_at(rec, 1);
         let w2 = u32_at(rec, 2);
+        let w3 = u32_at(rec, 3);
         let w11 = u32_at(rec, 11);
+        let dam_price = bits(w0, 0, 0x3FF);
+        let breed_career_years = bits(w1, 0, 0x1F);
+        let kachikura = bits(w3, 0, 0x0FFF);
+        let is_triple_crown = is_sankan_race_id(kachikura);
+        let has_major_win = kachikura != 0x0FFF;
         let status = bits(w1, 14, 0x03);
         let intai = bits(w1, 16, 0x01);
         let age = bits(w1, 26, 0x1F);
@@ -1425,17 +1414,11 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             });
         }
 
-        let name = resolve_name(
-            &name_map,
-            blood.name_left,
-            blood.name_right,
-            blood.display_en,
-        );
+        let name = resolve_name(&name_map, blood.name_left, blood.name_right, blood.display_en);
         let kana_name = resolve_name(&name_map, blood.name_left, blood.name_right, false);
         let hyaku_rank = hyaku_ranks.get(&kana_name).copied().unwrap_or(0);
         let is_dmatch_winner = dmatch_winners.contains(&kana_name);
-        let (mare_rank, mare_line_name) =
-            resolve_mare_info(&blood_entries, &mare_lines, &mares, blood_num);
+        let (mare_rank, mare_line_name) = resolve_mare_info(&blood_entries, &mare_lines, &mares, blood_num);
 
         let status_zh = match status {
             0 => "空胎",
@@ -1444,17 +1427,11 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             _ => "未確認",
         };
         let breeding_tag = abl.special_breeding_tag();
-        let (family_line_name, parent_line_name) =
-            lookup_line_names(&family_lines, blood.family_line_num);
-        let (sub_line_id, root_parent_line_id) =
-            lookup_line_ids(&family_lines, blood.family_line_num);
+        let (family_line_name, parent_line_name) = lookup_line_names(&family_lines, blood.family_line_num);
+        let (sub_line_id, root_parent_line_id) = lookup_line_ids(&family_lines, blood.family_line_num);
         let factors_text = format_factors_zh(blood.factor_left, blood.factor_right);
-        let (inherit_attr, inherit_from_father) = calc_inherit_attr(
-            &blood_entries,
-            &family_lines,
-            blood.father_num,
-            blood.mother_num,
-        );
+        let (inherit_attr, inherit_from_father) =
+            calc_inherit_attr(&blood_entries, &family_lines, blood.father_num, blood.mother_num);
 
         dam_horses.push(HorseRow {
             id: i as u32,
@@ -1481,6 +1458,10 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             inherit_attr,
             inherit_from_father,
             stud_fee: 0,
+            dam_price,
+            breed_career_years,
+            is_triple_crown,
+            has_major_win,
             factors_text,
             breeding_tag,
             abl,
@@ -1489,6 +1470,7 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             fatigue: 0,
             condition: 0,
             extra_note: status_zh.to_string(),
+            raw_rec_words: (0..12).map(|idx| u32_at(rec, idx)).collect(),
         });
     }
 
@@ -1540,14 +1522,8 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
         let name_right = bits(w15, 16, 0xFFFF);
 
         let area = area_from_bokuzyou(abl.bokuzyou);
-        let father_blood_num = sire_blood_ids
-            .get(father_num as usize)
-            .copied()
-            .unwrap_or(NULL_BLOOD_NUM);
-        active_races.push(ActiveRaceStat {
-            father_blood_num,
-            area,
-        });
+        let father_blood_num = sire_blood_ids.get(father_num as usize).copied().unwrap_or(NULL_BLOOD_NUM);
+        active_races.push(ActiveRaceStat { father_blood_num, area });
 
         let (family_line_name, parent_line_name) = blood_entries
             .get(father_blood_num as usize)
@@ -1558,15 +1534,10 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             .map(|b| lookup_line_ids(&family_lines, b.family_line_num))
             .unwrap_or((None, None));
 
-        let mother_blood_num = dam_blood_ids
-            .get(mother_num as usize)
-            .copied()
-            .unwrap_or(NULL_BLOOD_NUM);
-        let (mare_rank, mare_line_name) =
-            resolve_mare_info(&blood_entries, &mare_lines, &mares, mother_blood_num);
+        let mother_blood_num = dam_blood_ids.get(mother_num as usize).copied().unwrap_or(NULL_BLOOD_NUM);
+        let (mare_rank, mare_line_name) = resolve_mare_info(&blood_entries, &mare_lines, &mares, mother_blood_num);
 
-        let is_jp = (abl.bokuzyou < 231 && abl.bokuzyou != 33 && abl.bokuzyou != 34)
-            || owner == PLAYER_OWNER_ID;
+        let is_jp = (abl.bokuzyou < 231 && abl.bokuzyou != 33 && abl.bokuzyou != 34) || owner == PLAYER_OWNER_ID;
         let name = resolve_name(&name_map, name_left, name_right, !is_jp);
         let kana_name = resolve_name(&name_map, name_left, name_right, false);
         let hyaku_rank = hyaku_ranks.get(&kana_name).copied().unwrap_or(0);
@@ -1580,12 +1551,8 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             "牝"
         };
         let breeding_tag = abl.special_breeding_tag();
-        let (inherit_attr, inherit_from_father) = calc_inherit_attr(
-            &blood_entries,
-            &family_lines,
-            father_blood_num,
-            mother_blood_num,
-        );
+        let (inherit_attr, inherit_from_father) =
+            calc_inherit_attr(&blood_entries, &family_lines, father_blood_num, mother_blood_num);
 
         race_horses.push(HorseRow {
             id: i as u32,
@@ -1612,6 +1579,10 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             inherit_attr,
             inherit_from_father,
             stud_fee: 0,
+            dam_price: 0,
+            breed_career_years: 0,
+            is_triple_crown: false,
+            has_major_win: false,
             factors_text: String::new(),
             breeding_tag,
             abl,
@@ -1620,16 +1591,14 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             fatigue: hirou,
             condition: choushi,
             extra_note: format!("疲{} 調{}", hirou, choushi),
+            raw_rec_words: Vec::new(),
         });
     }
 
     // 5. 讀取幼駒（0～1 歲）
     let child_raw = reader.read_table(addr.child_table)?;
     let mut child_horses = Vec::new();
-    for (i, rec) in child_raw
-        .chunks_exact(addr.child_table.rec_size)
-        .enumerate()
-    {
+    for (i, rec) in child_raw.chunks_exact(addr.child_table.rec_size).enumerate() {
         let w0 = u32_at(rec, 0);
         let w1 = u32_at(rec, 1);
         let w2 = u32_at(rec, 2);
@@ -1653,10 +1622,7 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
         let fuda = bits(w4, 16, 0x07);
 
         let area = area_from_bokuzyou(abl.bokuzyou);
-        let father_blood_num = sire_blood_ids
-            .get(father_num as usize)
-            .copied()
-            .unwrap_or(NULL_BLOOD_NUM);
+        let father_blood_num = sire_blood_ids.get(father_num as usize).copied().unwrap_or(NULL_BLOOD_NUM);
         let (family_line_name, parent_line_name) = blood_entries
             .get(father_blood_num as usize)
             .map(|b| lookup_line_names(&family_lines, b.family_line_num))
@@ -1666,12 +1632,8 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             .map(|b| lookup_line_ids(&family_lines, b.family_line_num))
             .unwrap_or((None, None));
 
-        let mother_blood_num = dam_blood_ids
-            .get(mother_num as usize)
-            .copied()
-            .unwrap_or(NULL_BLOOD_NUM);
-        let (mare_rank, mare_line_name) =
-            resolve_mare_info(&blood_entries, &mare_lines, &mares, mother_blood_num);
+        let mother_blood_num = dam_blood_ids.get(mother_num as usize).copied().unwrap_or(NULL_BLOOD_NUM);
+        let (mare_rank, mare_line_name) = resolve_mare_info(&blood_entries, &mare_lines, &mares, mother_blood_num);
 
         let mother_name = lookup_dam_name(mother_num);
         let birth_year = year.saturating_sub(age as u16);
@@ -1691,12 +1653,8 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             _ => "",
         };
         let breeding_tag = abl.special_breeding_tag();
-        let (inherit_attr, inherit_from_father) = calc_inherit_attr(
-            &blood_entries,
-            &family_lines,
-            father_blood_num,
-            mother_blood_num,
-        );
+        let (inherit_attr, inherit_from_father) =
+            calc_inherit_attr(&blood_entries, &family_lines, father_blood_num, mother_blood_num);
 
         child_horses.push(HorseRow {
             id: i as u32,
@@ -1723,6 +1681,10 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             inherit_attr,
             inherit_from_father,
             stud_fee: 0,
+            dam_price: 0,
+            breed_career_years: 0,
+            is_triple_crown: false,
+            has_major_win: false,
             factors_text: String::new(),
             breeding_tag,
             abl,
@@ -1735,6 +1697,7 @@ pub fn read_wp8_snapshot(ver: GameVersion) -> Result<Wp8Snapshot, String> {
             } else {
                 format!("{}札 {}萬", fuda_zh, price * 100)
             },
+            raw_rec_words: Vec::new(),
         });
     }
 
@@ -1807,11 +1770,7 @@ pub fn write_race_horse_status(
 
 /// 修改幼駒的競爭壽命（0~127）
 #[cfg(target_os = "windows")]
-pub fn write_child_horse_lifespan(
-    ver: GameVersion,
-    horse_id: u32,
-    lifespan: u32,
-) -> Result<(), String> {
+pub fn write_child_horse_lifespan(ver: GameVersion, horse_id: u32, lifespan: u32) -> Result<(), String> {
     let addr = VersionAddresses::for_version(ver);
     let rw = ProcessReader::open_wp8_rw()?;
     let rec_addr = rw.table_record_addr(addr.child_table, horse_id)?;
@@ -1838,9 +1797,7 @@ fn clean_wp8_dialogue_bytes(raw: &[u8]) -> Vec<u8> {
             continue;
         }
         // 光榮控制碼：(0x15, 0x92) 與 (0x11, 0x8A)
-        if i + 1 < slice.len()
-            && ((b == 0x15 && slice[i + 1] == 0x92) || (b == 0x11 && slice[i + 1] == 0x8A))
-        {
+        if i + 1 < slice.len() && ((b == 0x15 && slice[i + 1] == 0x92) || (b == 0x11 && slice[i + 1] == 0x8A)) {
             i += 2;
             continue;
         }
@@ -1887,9 +1844,7 @@ fn is_sjis_trail(b: u8) -> bool {
 
 #[inline]
 fn is_koei_ctrl2(slice: &[u8], i: usize) -> bool {
-    i + 1 < slice.len()
-        && ((slice[i] == 0x15 && slice[i + 1] == 0x92)
-            || (slice[i] == 0x11 && slice[i + 1] == 0x8A))
+    i + 1 < slice.len() && ((slice[i] == 0x15 && slice[i + 1] == 0x92) || (slice[i] == 0x11 && slice[i + 1] == 0x8A))
 }
 
 fn is_clean_sjis_segment(slice: &[u8]) -> bool {
@@ -1934,11 +1889,7 @@ fn extract_dialogue_entries(buf: &[u8], base_addr: u32) -> HashMap<u32, Dialogue
             i += 1;
             continue;
         }
-        let end = buf[i..]
-            .iter()
-            .position(|&b| b == 0)
-            .map(|p| i + p)
-            .unwrap_or(n);
+        let end = buf[i..].iter().position(|&b| b == 0).map(|p| i + p).unwrap_or(n);
         let seg = &buf[i..end];
 
         // 跳過前段非字串控制位元組直到合法 Shift-JIS / ASCII 起點
@@ -1961,16 +1912,10 @@ fn extract_dialogue_entries(buf: &[u8], base_addr: u32) -> HashMap<u32, Dialogue
                 if cleaned.len() >= 8 {
                     let text = decode_sjis_zstr(&cleaned).trim().to_string();
                     if !text.is_empty() && !text.contains('\u{FFFD}') {
-                        let hiragana_count = text
-                            .chars()
-                            .filter(|c| ('\u{3040}'..='\u{309F}').contains(c))
-                            .count();
+                        let hiragana_count = text.chars().filter(|c| ('\u{3040}'..='\u{309F}').contains(c)).count();
                         let kata_kanji_count = text
                             .chars()
-                            .filter(|c| {
-                                ('\u{30A0}'..='\u{30FF}').contains(c)
-                                    || ('\u{4E00}'..='\u{9FFF}').contains(c)
-                            })
+                            .filter(|c| ('\u{30A0}'..='\u{30FF}').contains(c) || ('\u{4E00}'..='\u{9FFF}').contains(c))
                             .count();
                         let jp_count = hiragana_count + kata_kanji_count;
                         if jp_count >= 4 && (hiragana_count >= 1 || jp_count >= 6) {
@@ -2023,11 +1968,7 @@ impl DialogueWatcher {
     /// - `from_auto = true`：首次只建立基準不誤翻舊字；之後只要任一位址出現新日文即自動回傳
     /// - `from_auto = false`：優先回傳剛變動的對話，若無變動則回傳目前活躍／最可能的對話
     #[cfg(target_os = "windows")]
-    pub fn poll(
-        &mut self,
-        ver: GameVersion,
-        from_auto: bool,
-    ) -> Result<Option<DialogueHit>, String> {
+    pub fn poll(&mut self, ver: GameVersion, from_auto: bool) -> Result<Option<DialogueHit>, String> {
         let va = VersionAddresses::for_version(ver);
         let (start_addr, end_addr) = va.text_scan_range;
         let total_len = (end_addr - start_addr) as usize;
@@ -2079,18 +2020,12 @@ impl DialogueWatcher {
         // 找出所有相對於前一次快照「新增或內容變動」的位址
         let changed: Vec<(u32, &DialogueEntry)> = curr_entries
             .iter()
-            .filter(|(addr, e)| {
-                self.prev_entries
-                    .get(addr)
-                    .map(|old| old.text != e.text)
-                    .unwrap_or(true)
-            })
+            .filter(|(addr, e)| self.prev_entries.get(addr).map(|old| old.text != e.text).unwrap_or(true))
             .filter(|(_, e)| !from_auto || e.text != self.last_emitted_text)
             .map(|(&addr, e)| (addr, e))
             .collect();
 
-        let changed_hit =
-            Self::pick_best_entry(changed.into_iter(), self.last_active_addr, va.text_buf_addr);
+        let changed_hit = Self::pick_best_entry(changed.into_iter(), self.last_active_addr, va.text_buf_addr);
 
         self.last_raw_block = raw;
         self.prev_entries = curr_entries;
@@ -2134,11 +2069,7 @@ impl DialogueWatcher {
     }
 
     #[cfg(not(target_os = "windows"))]
-    pub fn poll(
-        &mut self,
-        _ver: GameVersion,
-        _from_auto: bool,
-    ) -> Result<Option<DialogueHit>, String> {
+    pub fn poll(&mut self, _ver: GameVersion, _from_auto: bool) -> Result<Option<DialogueHit>, String> {
         Err("記憶體讀取僅支援 Windows".to_string())
     }
 }

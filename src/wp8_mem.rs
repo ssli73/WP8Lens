@@ -157,17 +157,14 @@ pub struct ProcessReader {
 #[cfg(target_os = "windows")]
 impl ProcessReader {
     pub fn open_wp8() -> Result<Self, String> {
-        let pid =
-            find_wp8_pid().ok_or_else(|| "找不到 WP8_2018.exe，請確認遊戲已開啟".to_string())?;
+        let pid = find_wp8_pid().ok_or_else(|| "找不到 WP8_2018.exe，請確認遊戲已開啟".to_string())?;
         unsafe {
             use winapi::um::processthreadsapi::OpenProcess;
             use winapi::um::winnt::{PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
 
             let handle = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, 0, pid);
             if handle.is_null() {
-                return Err(
-                    "無法開啟遊戲行程（若遊戲以系統管理員啟動，翻譯器也需相同權限）".to_string(),
-                );
+                return Err("無法開啟遊戲行程（若遊戲以系統管理員啟動，翻譯器也需相同權限）".to_string());
             }
             Ok(Self {
                 handle: handle as *mut c_void,
@@ -177,23 +174,15 @@ impl ProcessReader {
 
     /// 以讀寫權限開啟遊戲行程（僅在實際寫入修改時呼叫）
     pub fn open_wp8_rw() -> Result<Self, String> {
-        let pid =
-            find_wp8_pid().ok_or_else(|| "找不到 WP8_2018.exe，請確認遊戲已開啟".to_string())?;
+        let pid = find_wp8_pid().ok_or_else(|| "找不到 WP8_2018.exe，請確認遊戲已開啟".to_string())?;
         unsafe {
             use winapi::um::processthreadsapi::OpenProcess;
-            use winapi::um::winnt::{
-                PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
-            };
+            use winapi::um::winnt::{PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE};
 
-            let access = PROCESS_QUERY_INFORMATION
-                | PROCESS_VM_READ
-                | PROCESS_VM_WRITE
-                | PROCESS_VM_OPERATION;
+            let access = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION;
             let handle = OpenProcess(access, 0, pid);
             if handle.is_null() {
-                return Err(
-                    "無法取得記憶體寫入權限（請確認以系統管理員身分執行 WP8Lens）".to_string(),
-                );
+                return Err("無法取得記憶體寫入權限（請確認以系統管理員身分執行 WP8Lens）".to_string());
             }
             Ok(Self {
                 handle: handle as *mut c_void,
@@ -232,11 +221,7 @@ impl ProcessReader {
             )
         };
         if ok == 0 || written != data.len() {
-            return Err(format!(
-                "寫入記憶體失敗 (0x{:08X}, len={})",
-                addr,
-                data.len()
-            ));
+            return Err(format!("寫入記憶體失敗 (0x{:08X}, len={})", addr, data.len()));
         }
         Ok(())
     }
@@ -319,10 +304,7 @@ fn find_wp8_pid() -> Option<u32> {
         use std::ffi::CStr;
         use std::mem::{size_of, zeroed};
         use winapi::um::handleapi::{CloseHandle, INVALID_HANDLE_VALUE};
-        use winapi::um::tlhelp32::{
-            CreateToolhelp32Snapshot, PROCESSENTRY32, Process32First, Process32Next,
-            TH32CS_SNAPPROCESS,
-        };
+        use winapi::um::tlhelp32::{CreateToolhelp32Snapshot, PROCESSENTRY32, Process32First, Process32Next, TH32CS_SNAPPROCESS};
 
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap == INVALID_HANDLE_VALUE {

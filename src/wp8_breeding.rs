@@ -1,7 +1,217 @@
-use crate::wp8_data::{
-    HorseCategory, HorseRow, NULL_BLOOD_NUM, NULL_FAMILY_LINE_NUM, Wp8Snapshot, format_factors_zh,
-};
-use std::collections::HashSet;
+use crate::wp8_data::{HorseCategory, HorseRow, NULL_BLOOD_NUM, NULL_FAMILY_LINE_NUM, Wp8Snapshot, format_factors_zh};
+use ini::Ini;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+
+const BREEDING_FLAGS_FILE: &str = "breeding_flags.ini";
+
+#[derive(Default)]
+struct SpecialFlagStore {
+    assume_player_extreme: bool,
+    extreme_trained: HashSet<u32>,
+    shunran_sires: HashMap<u32, bool>, // blood_num -> true=事件完成(+10), false=未完成(+8)
+    shunrai_dams: HashMap<u32, bool>,  // blood_num -> true=事件完成(+10), false=未完成(+8)
+}
+
+impl SpecialFlagStore {
+    fn load() -> Self {
+        let mut store = Self::default();
+        let Ok(conf) = Ini::load_from_file(BREEDING_FLAGS_FILE) else {
+            return store;
+        };
+        if let Some(sec) = conf.section(Some("SETTING")) {
+            store.assume_player_extreme = sec.get("assumePlayerExtreme").unwrap_or("0") == "1";
+        }
+        if let Some(sec) = conf.section(Some("EXTREME")) {
+            if let Some(raw) = sec.get("list") {
+                for tok in raw.split(',') {
+                    if let Ok(bn) = tok.trim().parse::<u32>() {
+                        store.extreme_trained.insert(bn);
+                    }
+                }
+            }
+        }
+        let parse_pair_map = |raw: &str, out: &mut HashMap<u32, bool>| {
+            for tok in raw.split(',') {
+                let mut it = tok.trim().split(':');
+                if let (Some(a), Some(b)) = (it.next(), it.next()) {
+                    if let Ok(bn) = a.trim().parse::<u32>() {
+                        out.insert(bn, b.trim() == "1");
+                    }
+                }
+            }
+        };
+        if let Some(sec) = conf.section(Some("SHUNRAN")) {
+            if let Some(raw) = sec.get("list") {
+                parse_pair_map(raw, &mut store.shunran_sires);
+            }
+        }
+        if let Some(sec) = conf.section(Some("SHUNRAI")) {
+            if let Some(raw) = sec.get("list") {
+                parse_pair_map(raw, &mut store.shunrai_dams);
+            }
+        }
+        store
+    }
+
+    fn save(&self) {
+        let mut conf = Ini::new();
+        conf.with_section(Some("SETTING"))
+            .set("assumePlayerExtreme", if self.assume_player_extreme { "1" } else { "0" });
+
+        let mut ext_ids: Vec<u32> = self.extreme_trained.iter().copied().collect();
+        ext_ids.sort_unstable();
+        let ext_str = ext_ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        conf.with_section(Some("EXTREME")).set("list", ext_str);
+
+        let encode_map = |m: &HashMap<u32, bool>| -> String {
+            let mut pairs: Vec<(u32, bool)> = m.iter().map(|(&k, &v)| (k, v)).collect();
+            pairs.sort_unstable_by_key(|p| p.0);
+            pairs
+                .iter()
+                .map(|(k, v)| format!("{}:{}", k, if *v { 1 } else { 0 }))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        conf.with_section(Some("SHUNRAN"))
+            .set("list", encode_map(&self.shunran_sires));
+        conf.with_section(Some("SHUNRAI")).set("list", encode_map(&self.shunrai_dams));
+
+        let _ = conf.write_to_file(BREEDING_FLAGS_FILE);
+    }
+}
+
+fn flag_store() -> &'static Mutex<SpecialFlagStore> {
+    static STORE: OnceLock<Mutex<SpecialFlagStore>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(SpecialFlagStore::load()))
+}
+
+pub fn get_assume_player_extreme() -> bool {
+    flag_store().lock().map(|s| s.assume_player_extreme).unwrap_or(false)
+}
+
+pub fn set_assume_player_extreme(val: bool) {
+    if let Ok(mut s) = flag_store().lock() {
+        s.assume_player_extreme = val;
+        s.save();
+    }
+}
+
+pub fn is_marked_extreme(blood_num: u32) -> bool {
+    flag_store()
+        .lock()
+        .map(|s| s.extreme_trained.contains(&blood_num))
+        .unwrap_or(false)
+}
+
+pub fn toggle_marked_extreme(blood_num: u32) -> bool {
+    if let Ok(mut s) = flag_store().lock() {
+        let now_on = if s.extreme_trained.contains(&blood_num) {
+            s.extreme_trained.remove(&blood_num);
+            false
+        } else {
+            s.extreme_trained.insert(blood_num);
+            true
+        };
+        s.save();
+        return now_on;
+    }
+    false
+}
+
+pub fn get_shunran_state(blood_num: u32) -> Option<bool> {
+    flag_store()
+        .lock()
+        .ok()
+        .and_then(|s| s.shunran_sires.get(&blood_num).copied())
+}
+
+pub fn cycle_shunran_state(blood_num: u32) -> Option<bool> {
+    if let Ok(mut s) = flag_store().lock() {
+        let next = match s.shunran_sires.get(&blood_num).copied() {
+            None => {
+                s.shunran_sires.insert(blood_num, false);
+                Some(false)
+            }
+            Some(false) => {
+                s.shunran_sires.insert(blood_num, true);
+                Some(true)
+            }
+            Some(true) => {
+                s.shunran_sires.remove(&blood_num);
+                None
+            }
+        };
+        s.save();
+        return next;
+    }
+    None
+}
+
+pub fn get_shunrai_state(blood_num: u32) -> Option<bool> {
+    flag_store().lock().ok().and_then(|s| s.shunrai_dams.get(&blood_num).copied())
+}
+
+pub fn cycle_shunrai_state(blood_num: u32) -> Option<bool> {
+    if let Ok(mut s) = flag_store().lock() {
+        let next = match s.shunrai_dams.get(&blood_num).copied() {
+            None => {
+                s.shunrai_dams.insert(blood_num, false);
+                Some(false)
+            }
+            Some(false) => {
+                s.shunrai_dams.insert(blood_num, true);
+                Some(true)
+            }
+            Some(true) => {
+                s.shunrai_dams.remove(&blood_num);
+                None
+            }
+        };
+        s.save();
+        return next;
+    }
+    None
+}
+
+/// 比對兩匹同類型馬的原始記憶體字組（供定位 2018 極限調教 / 春嵐 / 春雷 未知位元）
+pub fn diff_horse_raw_bits(a: &HorseRow, b: &HorseRow) -> String {
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "=== 記憶體位元差異：A={} (bn={:?}) vs B={} (bn={:?}) ===",
+        a.name, a.blood_num, b.name, b.blood_num
+    ));
+    let rec_len = a.raw_rec_words.len().min(b.raw_rec_words.len());
+    for i in 0..rec_len {
+        let va = a.raw_rec_words[i];
+        let vb = b.raw_rec_words[i];
+        if va != vb {
+            lines.push(format!(
+                "REC w{:02} (+0x{:02X}): A=0x{:08X} B=0x{:08X} XOR=0x{:08X}",
+                i,
+                i * 4,
+                va,
+                vb,
+                va ^ vb
+            ));
+        }
+    }
+    for i in 0..7 {
+        let va = a.abl.raw_words[i];
+        let vb = b.abl.raw_words[i];
+        if va != vb {
+            lines.push(format!(
+                "ABL w{:02} (+0x{:02X}): A=0x{:08X} B=0x{:08X} XOR=0x{:08X}",
+                i,
+                i * 4,
+                va,
+                vb,
+                va ^ vb
+            ));
+        }
+    }
+    lines.join("\n")
+}
 
 #[derive(Clone)]
 pub struct BreedingItem {
@@ -85,6 +295,7 @@ pub struct BreedingResult {
     pub partner_mare_rank: u8,
     pub partner_hyaku_rank: u32,
     pub partner_is_dmatch: bool,
+    pub partner_is_triple_crown: bool,
     pub partner_keiro: &'static str,
     pub partner_breeding_tag: &'static str,
     pub overall_score: i32,
@@ -127,8 +338,9 @@ impl Default for PedNode {
 }
 
 impl PedNode {
-    fn factor_count(self) -> u32 {
-        u32::from(self.factor_left < 9) + u32::from(self.factor_right < 9)
+    /// 僅計算能力系因子（0=速, 1=耐, 2=力, 3=瞬, 4=根, 5=柔；不含 6=早熟, 7=晚成, 8=氣難）
+    fn ability_factor_count(self) -> u32 {
+        u32::from(self.factor_left < 6) + u32::from(self.factor_right < 6)
     }
 
     fn has_any_factor(self) -> bool {
@@ -136,11 +348,7 @@ impl PedNode {
     }
 }
 
-fn build_pedigree_for_rows(
-    snap: &Wp8Snapshot,
-    sire: &HorseRow,
-    dam: &HorseRow,
-) -> Option<[PedNode; 32]> {
+fn build_pedigree_for_rows(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -> Option<[PedNode; 32]> {
     let mut tree = [PedNode::default(); 32];
 
     let fill_node = |bn: u32| -> PedNode {
@@ -293,13 +501,10 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
         }
         if !matched_gens.is_empty() {
             mark_subtree(&mut s_cov, si);
-            let sp_factors =
-                i32::from(tree[si].factor_left == 0) + i32::from(tree[si].factor_right == 0);
+            let sp_factors = i32::from(tree[si].factor_left == 0) + i32::from(tree[si].factor_right == 0);
             total_inbreed_points += sp_factors * 3;
 
-            let horse_name = snap
-                .resolve_blood_name(bn)
-                .unwrap_or_else(|| format!("#{}", bn));
+            let horse_name = snap.resolve_blood_name(bn).unwrap_or_else(|| format!("#{}", bn));
             let f_txt = format_factors_zh(tree[si].factor_left, tree[si].factor_right);
             let gen_str = matched_gens
                 .iter()
@@ -395,12 +600,12 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
     }
 
     // ------------------------------------------------------------------------
-    // 4. 母父◎ / 母父○（母父為大／名種牡馬，2 因子=+4、1 因子=+2）
+    // 4. 母父◎ / 母父○（母父為大／名種牡馬，僅計能力系因子：2 因子=+4、1 因子=+2）
     // ------------------------------------------------------------------------
     let bms = tree[6];
     let bms_is_founder = snap.is_great_sire(bms.blood_num) || snap.is_famous_sire(bms.blood_num);
     if bms_is_founder {
-        match bms.factor_count() {
+        match bms.ability_factor_count() {
             2 => items.push(BreedingItem {
                 name: "母父◎".to_string(),
                 points: 4,
@@ -518,10 +723,7 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
     let d_parent = tree[3].parent_line;
     if s_parent < NULL_FAMILY_LINE_NUM && s_parent == d_parent {
         let is_sp = tree[2].attr == 1;
-        let gen2_same = [4, 5, 6, 7]
-            .iter()
-            .filter(|&&i| tree[i].parent_line == s_parent)
-            .count();
+        let gen2_same = [4, 5, 6, 7].iter().filter(|&&i| tree[i].parent_line == s_parent).count();
         let reduced = i32::from(gen3_parent_cnt >= 5);
 
         if gen2_same == 4 {
@@ -574,14 +776,8 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
     // ------------------------------------------------------------------------
     // 7. メールライン活性配合 / ボトムライン活性配合（流行 × 零細）
     // ------------------------------------------------------------------------
-    let is_minor = |idx: usize| -> bool {
-        snap.family_line(tree[idx].sub_line)
-            .is_some_and(|l| l.is_minor(area))
-    };
-    let is_pop = |idx: usize| -> bool {
-        snap.family_line(tree[idx].sub_line)
-            .is_some_and(|l| l.is_popular(area))
-    };
+    let is_minor = |idx: usize| -> bool { snap.family_line(tree[idx].sub_line).is_some_and(|l| l.is_minor(area)) };
+    let is_pop = |idx: usize| -> bool { snap.family_line(tree[idx].sub_line).is_some_and(|l| l.is_popular(area)) };
     let is_pop_or_factor = |idx: usize| -> bool { is_pop(idx) || tree[idx].has_any_factor() };
 
     if is_minor(3) && is_pop_or_factor(2) && is_pop_or_factor(4) && is_pop_or_factor(8) {
@@ -619,13 +815,20 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
     }
 
     // ------------------------------------------------------------------------
-    // 8. SP / ST 昇華配合與 SPST 融合配合
+    // 8. SP / ST 昇華配合與 SPST 融合配合（+6）
+    //    （母方牝馬為無特性系統且帶有任一因子時可豁免）
     // ------------------------------------------------------------------------
-    let all_attr = |indices: &[usize], a: u32| indices.iter().all(|&i| tree[i].attr == a);
-    if all_attr(&[2, 3], 1) {
-        let (lv, pts) = if all_attr(&[4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], 1) {
+    let sire_match_attr = |indices: &[usize], a: u32| indices.iter().all(|&i| tree[i].attr == a);
+    let dam_match_attr = |indices: &[usize], a: u32| {
+        indices
+            .iter()
+            .all(|&i| tree[i].attr == a || (i % 2 == 1 && tree[i].attr == 0 && tree[i].has_any_factor()))
+    };
+
+    if tree[2].attr == 1 && dam_match_attr(&[3], 1) {
+        let (lv, pts) = if sire_match_attr(&[4, 5, 8, 9, 10, 11], 1) && dam_match_attr(&[6, 7, 12, 13, 14, 15], 1) {
             (3, 5)
-        } else if all_attr(&[4, 5, 6, 7], 1) {
+        } else if sire_match_attr(&[4, 5], 1) && dam_match_attr(&[6, 7], 1) {
             (2, 3)
         } else {
             (1, 1)
@@ -636,10 +839,10 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
             risk: 0,
             detail: "父母系統特性皆為 SP".to_string(),
         });
-    } else if all_attr(&[2, 3], 2) {
-        let (lv, pts) = if all_attr(&[4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], 2) {
+    } else if tree[2].attr == 2 && dam_match_attr(&[3], 2) {
+        let (lv, pts) = if sire_match_attr(&[4, 5, 8, 9, 10, 11], 2) && dam_match_attr(&[6, 7, 12, 13, 14, 15], 2) {
             (3, 3)
-        } else if all_attr(&[4, 5, 6, 7], 2) {
+        } else if sire_match_attr(&[4, 5], 2) && dam_match_attr(&[6, 7], 2) {
             (2, 2)
         } else {
             (1, 1)
@@ -650,21 +853,17 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
             risk: 0,
             detail: "父母系統特性皆為 ST".to_string(),
         });
-    } else if (all_attr(&[2, 4, 5], 1) && all_attr(&[3, 6, 7], 2))
-        || (all_attr(&[2, 4, 5], 2) && all_attr(&[3, 6, 7], 1))
-    {
-        let lv2 = (all_attr(&[2, 4, 5, 8, 9, 10, 11], 1)
-            && all_attr(&[3, 6, 7, 12, 13, 14, 15], 2))
-            || (all_attr(&[2, 4, 5, 8, 9, 10, 11], 2) && all_attr(&[3, 6, 7, 12, 13, 14, 15], 1));
+    }
+
+    // SPST融合配合（父方 3 代前 4 頭皆 SP、母方 3 代前 4 頭皆 ST，或相反；爆發 +6）
+    let spst_fusion = (sire_match_attr(&[8, 9, 10, 11], 1) && dam_match_attr(&[12, 13, 14, 15], 2))
+        || (sire_match_attr(&[8, 9, 10, 11], 2) && dam_match_attr(&[12, 13, 14, 15], 1));
+    if spst_fusion {
         items.push(BreedingItem {
-            name: if lv2 {
-                "SPST融合Lv2".to_string()
-            } else {
-                "SPST融合Lv1".to_string()
-            },
-            points: if lv2 { 4 } else { 2 },
+            name: "SPST融合配合".to_string(),
+            points: 6,
             risk: 0,
-            detail: "父系與母系分屬 SP / ST 系統特性".to_string(),
+            detail: "3代前父方4頭與母方4頭分屬 SP / ST 系統特性（力量↑）".to_string(),
         });
     }
 
@@ -674,10 +873,7 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
     let full_vitality = (8..=15).all(|i| {
         let n = tree[i];
         n.blood_num != NULL_BLOOD_NUM
-            && (n.has_any_factor()
-                || snap.is_great_sire(n.blood_num)
-                || snap.is_famous_sire(n.blood_num)
-                || is_minor(i))
+            && (n.has_any_factor() || snap.is_great_sire(n.blood_num) || snap.is_famous_sire(n.blood_num) || is_minor(i))
     });
     if full_vitality {
         items.push(BreedingItem {
@@ -689,13 +885,36 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
     }
 
     // ------------------------------------------------------------------------
-    // 10. 特殊配合（真稻妻／稻妻、真疾風／疾風、2018 そっくりさん、サヨナラ）
+    // 9.5. 隔世遺傳（父母皆無因子，父父優先／其次母父具能力因子；每個速度因子 +3）
     // ------------------------------------------------------------------------
-    if sire.abl.syunpatsu_old == 3
-        && sire.abl.konzyou_old < 2
-        && dam.abl.syunpatsu_old == 3
-        && dam.abl.konzyou_old < 2
-    {
+    if sire.blood_num.is_some() && dam.blood_num.is_some() && !tree[2].has_any_factor() && !tree[3].has_any_factor() {
+        let inherited = if tree[4].ability_factor_count() > 0 {
+            Some(("父父", tree[4]))
+        } else if tree[6].ability_factor_count() > 0 {
+            Some(("母父", tree[6]))
+        } else {
+            None
+        };
+        if let Some((role, node)) = inherited {
+            let sp_cnt = i32::from(node.factor_left == 0) + i32::from(node.factor_right == 0);
+            if sp_cnt > 0 {
+                let gname = snap
+                    .resolve_blood_name(node.blood_num)
+                    .unwrap_or_else(|| format!("#{}", node.blood_num));
+                items.push(BreedingItem {
+                    name: "隔世遺傳".to_string(),
+                    points: sp_cnt * 3,
+                    risk: 0,
+                    detail: format!("父母皆無因子，自{}「{}」繼承 {} 個速度因子", role, gname, sp_cnt),
+                });
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 10. 特殊配合（真稻妻／稻妻、真疾風／疾風、そっくりさん、サヨナラ、お笑い、お似合い、三冠、お披露目、極限調教、雷嵐）
+    // ------------------------------------------------------------------------
+    if sire.abl.syunpatsu_old == 3 && sire.abl.konzyou_old < 2 && dam.abl.syunpatsu_old == 3 && dam.abl.konzyou_old < 2 {
         let is_true = (6..=9).contains(&sire.abl.keiro) && (6..=9).contains(&dam.abl.keiro);
         items.push(BreedingItem {
             name: if is_true {
@@ -707,11 +926,7 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
             risk: 0,
             detail: "父母瞬發S且根性B以下（瞬發柔軟↑、根性↓）".to_string(),
         });
-    } else if sire.abl.konzyou_old == 3
-        && sire.abl.syunpatsu_old < 2
-        && dam.abl.konzyou_old == 3
-        && dam.abl.syunpatsu_old < 2
-    {
+    } else if sire.abl.konzyou_old == 3 && sire.abl.syunpatsu_old < 2 && dam.abl.konzyou_old == 3 && dam.abl.syunpatsu_old < 2 {
         let is_true = matches!(sire.abl.keiro, 1 | 4 | 5) && matches!(dam.abl.keiro, 1 | 4 | 5);
         items.push(BreedingItem {
             name: if is_true {
@@ -739,7 +954,7 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
     if sire.age >= 23 && !sire.is_retired {
         let sole_in_area = snap
             .family_line(tree[2].sub_line)
-            .is_some_and(|l| l.sire_count[sire.area.min(2)] == 1);
+            .is_some_and(|l| l.sire_count[sire.area.min(2)] <= 1);
         if sole_in_area {
             let is_w = dam.age >= 15 && is_minor(3);
             items.push(BreedingItem {
@@ -751,6 +966,114 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
                 points: if is_w { 8 } else { 5 },
                 risk: 0,
                 detail: "23歲以上且同區該子系統僅餘1頭現役種公馬".to_string(),
+            });
+        }
+    }
+
+    // お笑い配合（種付料 100萬以下 × 評價額 1億以上且賢さ A 以上，爆發 +5）
+    if sire.category == HorseCategory::Sire
+        && dam.category == HorseCategory::Dam
+        && sire.stud_fee <= 100
+        && dam.dam_price >= 100
+        && dam.abl.kashikosa_old >= 2
+    {
+        items.push(BreedingItem {
+            name: "お笑い配合".to_string(),
+            points: 5,
+            risk: 0,
+            detail: format!(
+                "種付料{}萬(≤100萬) × 母評價{:.2}億(≥1億)且賢さA以上",
+                sire.stud_fee,
+                dam.dam_price as f64 / 100.0
+            ),
+        });
+    }
+
+    // お似合い配合（種付料 200萬以下 × 評價額 1000萬以下且父母賢さ皆為 S，爆發 +5）
+    if sire.category == HorseCategory::Sire
+        && dam.category == HorseCategory::Dam
+        && sire.stud_fee <= 200
+        && dam.dam_price <= 10
+        && sire.abl.kashikosa_old > 2
+        && dam.abl.kashikosa_old > 2
+    {
+        items.push(BreedingItem {
+            name: "お似合い配合".to_string(),
+            points: 5,
+            risk: 0,
+            detail: format!(
+                "種付料{}萬(≤200萬) × 母評價{}萬(≤1000萬)且父母賢さ皆為S",
+                sire.stud_fee,
+                dam.dam_price * 100
+            ),
+        });
+    }
+
+    // 三冠配合（父母皆具三冠頭銜，爆發 +4）
+    if sire.is_triple_crown && dam.is_triple_crown {
+        items.push(BreedingItem {
+            name: "三冠配合".to_string(),
+            points: 4,
+            risk: 0,
+            detail: "父母皆具三冠頭銜（含各國3冠／牝馬3冠／古馬3冠等）".to_string(),
+        });
+    }
+
+    // お披露目配合（父母皆為種牡／繁殖第 1 年且具主要勝鞍，爆發 +2）
+    if sire.category == HorseCategory::Sire
+        && dam.category == HorseCategory::Dam
+        && sire.breed_career_years == 0
+        && dam.breed_career_years == 0
+        && sire.has_major_win
+        && dam.has_major_win
+    {
+        items.push(BreedingItem {
+            name: "お披露目配合".to_string(),
+            points: 2,
+            risk: 0,
+            detail: "父母皆為種牡／繁殖第1年且具主要勝鞍".to_string(),
+        });
+    }
+
+    // 極限調教配合（2018 新增：父母到達成長度皆達 150% 以上，爆發 +4）
+    if sire.category == HorseCategory::Sire && dam.category == HorseCategory::Dam {
+        let assume_own = get_assume_player_extreme();
+        let sire_ext = sire.blood_num.is_some_and(is_marked_extreme) || (assume_own && sire.is_player_owned);
+        let dam_ext = dam.blood_num.is_some_and(is_marked_extreme) || (assume_own && dam.is_player_owned);
+        if sire_ext && dam_ext {
+            items.push(BreedingItem {
+                name: "極限調教配合".to_string(),
+                points: 4,
+                risk: 0,
+                detail: "父母到達成長度皆達 150% 以上".to_string(),
+            });
+        }
+    }
+
+    // 雷嵐配合（父＝春嵐 × 母＝春雷，且雙方皆於繁育 3 年內；事件皆完成 +10、未完成 +8）
+    if sire.category == HorseCategory::Sire
+        && dam.category == HorseCategory::Dam
+        && sire.breed_career_years < 3
+        && dam.breed_career_years < 3
+    {
+        if let (Some(ran_done), Some(rai_done)) = (
+            sire.blood_num.and_then(get_shunran_state),
+            dam.blood_num.and_then(get_shunrai_state),
+        ) {
+            let both_done = ran_done && rai_done;
+            items.push(BreedingItem {
+                name: if both_done {
+                    "雷嵐配合(完)".to_string()
+                } else {
+                    "雷嵐配合".to_string()
+                },
+                points: if both_done { 10 } else { 8 },
+                risk: 0,
+                detail: if both_done {
+                    "春嵐×春雷（繁育3年內・雙方事件完成）".to_string()
+                } else {
+                    "春嵐×春雷（繁育3年內・事件未完全達成）".to_string()
+                },
             });
         }
     }
@@ -780,10 +1103,7 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
             name: "100選配合".to_string(),
             points: 4,
             risk: 0,
-            detail: format!(
-                "父母皆入選歷代名馬100選（父 #{} × 母 #{}）",
-                sire.hyaku_rank, dam.hyaku_rank
-            ),
+            detail: format!("父母皆入選歷代名馬100選（父 #{} × 母 #{}）", sire.hyaku_rank, dam.hyaku_rank),
         });
     }
 
@@ -831,7 +1151,7 @@ pub fn evaluate_pair_full(snap: &Wp8Snapshot, sire: &HorseRow, dam: &HorseRow) -
     })
 }
 
-/// 對指定種公馬或繁殖母馬執行全場異性一對多配種模擬，預設依總爆發力降冪排序
+/// 對指定種公馬或繁殖母馬執行全場異性一對多配種模擬，預設依總合評價→爆發力→低危險排序
 pub fn simulate_for_horse(snap: &Wp8Snapshot, base: &HorseRow) -> Vec<BreedingResult> {
     let mut results = Vec::new();
 
@@ -854,6 +1174,7 @@ pub fn simulate_for_horse(snap: &Wp8Snapshot, base: &HorseRow) -> Vec<BreedingRe
                         partner_mare_rank: sire.mare_rank,
                         partner_hyaku_rank: sire.hyaku_rank,
                         partner_is_dmatch: sire.is_dmatch_winner,
+                        partner_is_triple_crown: sire.is_triple_crown,
                         partner_keiro: sire.abl.keiro_label_zh(),
                         partner_breeding_tag: sire.breeding_tag,
                         overall_score: ev.overall_score,
@@ -886,6 +1207,7 @@ pub fn simulate_for_horse(snap: &Wp8Snapshot, base: &HorseRow) -> Vec<BreedingRe
                         partner_mare_rank: dam.mare_rank,
                         partner_hyaku_rank: dam.hyaku_rank,
                         partner_is_dmatch: dam.is_dmatch_winner,
+                        partner_is_triple_crown: dam.is_triple_crown,
                         partner_keiro: dam.abl.keiro_label_zh(),
                         partner_breeding_tag: dam.breeding_tag,
                         overall_score: ev.overall_score,

@@ -51,10 +51,7 @@ pub fn ensure_default_config() {
 }
 
 fn parse_rect(val: Option<&str>) -> Option<[i32; 4]> {
-    let nums: Vec<i32> = val?
-        .split(',')
-        .filter_map(|p| p.trim().parse::<i32>().ok())
-        .collect();
+    let nums: Vec<i32> = val?.split(',').filter_map(|p| p.trim().parse::<i32>().ok()).collect();
     if nums.len() == 4 && nums[2] >= 15 && nums[3] >= 15 {
         Some([nums[0], nums[1], nums[2], nums[3]])
     } else {
@@ -65,10 +62,7 @@ fn parse_rect(val: Option<&str>) -> Option<[i32; 4]> {
 fn parse_pos(val: Option<&str>) -> Option<[f32; 2]> {
     let parts: Vec<&str> = val?.split(',').collect();
     if parts.len() == 2 {
-        if let (Ok(x), Ok(y)) = (
-            parts[0].trim().parse::<f32>(),
-            parts[1].trim().parse::<f32>(),
-        ) {
+        if let (Ok(x), Ok(y)) = (parts[0].trim().parse::<f32>(), parts[1].trim().parse::<f32>()) {
             return Some([x, y]);
         }
     }
@@ -122,10 +116,8 @@ pub fn load_config() -> AppConfig {
 pub fn save_slot_rect(slot: u8, rect: [i32; 4]) {
     let mut conf = Ini::load_from_file(CONFIG_FILE).unwrap_or_else(|_| Ini::new());
     let key = if slot == 1 { "slot1Rect" } else { "slot2Rect" };
-    conf.with_section(Some("GEMINI")).set(
-        key,
-        format!("{},{},{},{}", rect[0], rect[1], rect[2], rect[3]),
-    );
+    conf.with_section(Some("GEMINI"))
+        .set(key, format!("{},{},{},{}", rect[0], rect[1], rect[2], rect[3]));
     let _ = conf.write_to_file(CONFIG_FILE);
 }
 
@@ -139,10 +131,7 @@ pub fn save_lock_window(locked: bool) {
 pub fn save_window_positions(translator: [f32; 2], horse: [f32; 2], cycle: [f32; 2]) {
     let mut conf = Ini::load_from_file(CONFIG_FILE).unwrap_or_else(|_| Ini::new());
     conf.with_section(Some("FLOAT_LOC"))
-        .set(
-            "TranslatorLoc",
-            format!("{:.0},{:.0}", translator[0], translator[1]),
-        )
+        .set("TranslatorLoc", format!("{:.0},{:.0}", translator[0], translator[1]))
         .set("HorseViewerLoc", format!("{:.0},{:.0}", horse[0], horse[1]))
         .set("Cycle8Loc", format!("{:.0},{:.0}", cycle[0], cycle[1]));
     let _ = conf.write_to_file(CONFIG_FILE);

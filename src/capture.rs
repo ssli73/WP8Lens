@@ -6,9 +6,8 @@ pub fn capture_screen_rgba(x: i32, y: i32, w: i32, h: i32) -> Option<Vec<u8>> {
     unsafe {
         use std::mem::{size_of, zeroed};
         use winapi::um::wingdi::{
-            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap,
-            CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, SRCCOPY,
-            SelectObject,
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+            DeleteObject, GetDIBits, SRCCOPY, SelectObject,
         };
         use winapi::um::winuser::{GetDC, ReleaseDC};
 
@@ -80,10 +79,7 @@ pub fn is_wp8_foreground(fg_hwnd: usize, cached_pid: &mut u32) -> bool {
         use winapi::shared::minwindef::DWORD;
         use winapi::shared::windef::HWND;
         use winapi::um::handleapi::{CloseHandle, INVALID_HANDLE_VALUE};
-        use winapi::um::tlhelp32::{
-            CreateToolhelp32Snapshot, PROCESSENTRY32, Process32First, Process32Next,
-            TH32CS_SNAPPROCESS,
-        };
+        use winapi::um::tlhelp32::{CreateToolhelp32Snapshot, PROCESSENTRY32, Process32First, Process32Next, TH32CS_SNAPPROCESS};
         use winapi::um::winuser::GetWindowThreadProcessId;
 
         let mut fg_pid: DWORD = 0;

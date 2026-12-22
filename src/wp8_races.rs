@@ -134,13 +134,7 @@ impl SeriesSpec {
         } else {
             format!("{}~{}m", min_d, max_d)
         };
-        format!(
-            "{}・{}・{}・{}",
-            surface_txt,
-            dist_txt,
-            self.age.label(),
-            self.gender.label()
-        )
+        format!("{}・{}・{}・{}", surface_txt, dist_txt, self.age.label(), self.gender.label())
     }
 }
 
@@ -196,14 +190,7 @@ pub const SERIES_LIST: &[SeriesSpec] = &[
         gender: GenderLimit::Any,
         age: AgeLimit::Age3,
         races: &[
-            fixed_race(
-                "皐月賞",
-                "4月3週",
-                2000,
-                TrackSurface::Turf,
-                GenderLimit::Any,
-                AgeLimit::Age3,
-            ),
+            fixed_race("皐月賞", "4月3週", 2000, TrackSurface::Turf, GenderLimit::Any, AgeLimit::Age3),
             fixed_race(
                 "日本ダービー",
                 "5月5週",
@@ -1270,13 +1257,7 @@ pub fn matches_race(h: &HorseRow, race: &RaceSpec, filter_gender: bool, filter_a
 }
 
 /// 判斷馬匹是否符合指定 3冠／系列（race_idx 為 None 時代表全賽道皆符合）
-pub fn matches_series(
-    h: &HorseRow,
-    series: &SeriesSpec,
-    race_idx: Option<usize>,
-    filter_gender: bool,
-    filter_age: bool,
-) -> bool {
+pub fn matches_series(h: &HorseRow, series: &SeriesSpec, race_idx: Option<usize>, filter_gender: bool, filter_age: bool) -> bool {
     if let Some(idx) = race_idx {
         series
             .races
@@ -1289,10 +1270,7 @@ pub fn matches_series(
         if filter_age && !age_matches(h, series.age) {
             return false;
         }
-        series
-            .races
-            .iter()
-            .all(|r| matches_race(h, r, filter_gender, filter_age))
+        series.races.iter().all(|r| matches_race(h, r, filter_gender, filter_age))
     }
 }
 
@@ -1501,11 +1479,7 @@ fn single_race_win_prob(h: &HorseRow, pool: &RaceCpuPool) -> (f64, f64, usize) {
 
     let max_p = rivals.iter().copied().fold(my_power, f64::max);
     let my_w = ((my_power - max_p) / TAU).exp();
-    let total_w = my_w
-        + rivals
-            .iter()
-            .map(|&rp| ((rp - max_p) / TAU).exp())
-            .sum::<f64>();
+    let total_w = my_w + rivals.iter().map(|&rp| ((rp - max_p) / TAU).exp()).sum::<f64>();
 
     let pct = ((my_w / total_w) * 100.0).clamp(0.1, 99.9);
     (pct, my_power, rank)

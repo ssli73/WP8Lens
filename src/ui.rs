@@ -100,11 +100,7 @@ impl TranslatorUi {
 
     pub fn trigger_slot(&mut self, ctx: &egui::Context, slot: u8) {
         let now = ctx.input(|i| i.time);
-        let rect_opt = if slot == 1 {
-            self.cfg.slot1_rect
-        } else {
-            self.cfg.slot2_rect
-        };
+        let rect_opt = if slot == 1 { self.cfg.slot1_rect } else { self.cfg.slot2_rect };
         let tag = if slot == 1 {
             "對話框".to_string()
         } else {
@@ -114,21 +110,12 @@ impl TranslatorUi {
         if let Some(rect) = rect_opt {
             self.start_capture_translate(ctx, rect, tag);
         } else {
-            self.status_msg = Some((
-                format!("尚未設定{}範圍，請先按「設範圍{}」框選", tag, slot),
-                false,
-                now + 3.5,
-            ));
+            self.status_msg = Some((format!("尚未設定{}範圍，請先按「設範圍{}」框選", tag, slot), false, now + 3.5));
         }
     }
 
     /// 自動掃描對話記憶體區段並翻譯最新日文對話（不依賴單一固定位址）
-    pub fn trigger_mem_translate(
-        &mut self,
-        ctx: &egui::Context,
-        ver: GameVersion,
-        from_auto: bool,
-    ) {
+    pub fn trigger_mem_translate(&mut self, ctx: &egui::Context, ver: GameVersion, from_auto: bool) {
         let now = ctx.input(|i| i.time);
         match self.dialogue_watcher.poll(ver, from_auto) {
             Ok(Some(hit)) => {
@@ -144,11 +131,7 @@ impl TranslatorUi {
                 if let Some(cached) = self.text_cache.get(&jp).cloned() {
                     self.display_text = cached.clone();
                     self.push_history("記憶體對話(快取)".to_string(), cached);
-                    self.status_msg = Some((
-                        format!("記憶體對話翻譯完成（快取・0x{:08X}）", hit.addr),
-                        true,
-                        now + 2.0,
-                    ));
+                    self.status_msg = Some((format!("記憶體對話翻譯完成（快取・0x{:08X}）", hit.addr), true, now + 2.0));
                     return;
                 }
 
@@ -157,8 +140,7 @@ impl TranslatorUi {
             Ok(None) => {
                 if !from_auto {
                     self.status_msg = Some((
-                        "對話記憶體區段內暫無偵測到日文（可改用 Alt+1 / Alt+Q 截圖翻譯）"
-                            .to_string(),
+                        "對話記憶體區段內暫無偵測到日文（可改用 Alt+1 / Alt+Q 截圖翻譯）".to_string(),
                         false,
                         now + 3.5,
                     ));
@@ -166,8 +148,7 @@ impl TranslatorUi {
             }
             Err(e) => {
                 if !from_auto {
-                    self.status_msg =
-                        Some((format!("讀取記憶體對話失敗：{}", e), false, now + 4.0));
+                    self.status_msg = Some((format!("讀取記憶體對話失敗：{}", e), false, now + 4.0));
                 }
             }
         }
@@ -248,23 +229,13 @@ impl TranslatorUi {
         let ok = !new_cfg.api_key.is_empty();
         self.cfg = new_cfg;
         if ok {
-            self.status_msg = Some((
-                format!("已重新載入設定（模型：{}）", self.cfg.model),
-                true,
-                now + 3.0,
-            ));
+            self.status_msg = Some((format!("已重新載入設定（模型：{}）", self.cfg.model), true, now + 3.0));
         } else {
             self.status_msg = Some(("config.ini 中仍未填入 apiKey".to_string(), false, now + 4.0));
         }
     }
 
-    pub fn show(
-        &mut self,
-        ctx: &egui::Context,
-        is_open: &mut bool,
-        pos: egui::Pos2,
-        ver: GameVersion,
-    ) -> Option<egui::Rect> {
+    pub fn show(&mut self, ctx: &egui::Context, is_open: &mut bool, pos: egui::Pos2, ver: GameVersion) -> Option<egui::Rect> {
         let now = ctx.input(|i| i.time);
 
         // 1. 接收背景執行緒回傳的翻譯結果
@@ -376,18 +347,9 @@ impl TranslatorUi {
                         painter.rect_filled(
                             sel_rect,
                             0.0,
-                            egui::Color32::from_rgba_unmultiplied(
-                                stroke_color.r(),
-                                stroke_color.g(),
-                                stroke_color.b(),
-                                28,
-                            ),
+                            egui::Color32::from_rgba_unmultiplied(stroke_color.r(), stroke_color.g(), stroke_color.b(), 28),
                         );
-                        painter.rect_stroke(
-                            sel_rect,
-                            0.0,
-                            egui::Stroke::new(2.0_f32, stroke_color),
-                        );
+                        painter.rect_stroke(sel_rect, 0.0, egui::Stroke::new(2.0_f32, stroke_color));
 
                         if released {
                             let ppp = ctx.pixels_per_point();
@@ -422,11 +384,7 @@ impl TranslatorUi {
                                 self.pending_capture = Some((px_rect, tag, 2));
                                 ctx.request_repaint();
                             } else {
-                                self.status_msg = Some((
-                                    "框選範圍過小，請重新拖曳".to_string(),
-                                    false,
-                                    now + 2.5,
-                                ));
+                                self.status_msg = Some(("框選範圍過小，請重新拖曳".to_string(), false, now + 2.5));
                             }
                         }
                     }

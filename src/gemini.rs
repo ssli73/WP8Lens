@@ -72,9 +72,9 @@ fn extract_json_string_field(raw: &str, key: &str) -> Option<String> {
             '\\' => escaped = true,
             '"' => {
                 let quoted = &after_colon[..=i];
-                return serde_json::from_str::<String>(quoted).ok().or_else(|| {
-                    Some(after_colon[1..i].replace("\\n", "\n").replace("\\\"", "\""))
-                });
+                return serde_json::from_str::<String>(quoted)
+                    .ok()
+                    .or_else(|| Some(after_colon[1..i].replace("\\n", "\n").replace("\\\"", "\"")));
             }
             _ => {}
         }
@@ -85,11 +85,9 @@ fn extract_json_string_field(raw: &str, key: &str) -> Option<String> {
 /// 擷取指定螢幕區域並交由 Gemini 翻譯為《Winning Post 8 2018》繁體中文
 pub fn translate_wp8_rect(api_key: &str, model: &str, rect: [i32; 4]) -> Result<String, String> {
     let [x, y, w, h] = rect;
-    let rgba = capture_screen_rgba(x, y, w, h)
-        .ok_or_else(|| "螢幕截圖失敗，請重新框選範圍".to_string())?;
+    let rgba = capture_screen_rgba(x, y, w, h).ok_or_else(|| "螢幕截圖失敗，請重新框選範圍".to_string())?;
 
-    let rgba_img = image::RgbaImage::from_raw(w as u32, h as u32, rgba)
-        .ok_or_else(|| "影像緩衝轉換失敗".to_string())?;
+    let rgba_img = image::RgbaImage::from_raw(w as u32, h as u32, rgba).ok_or_else(|| "影像緩衝轉換失敗".to_string())?;
 
     // 控制圖片最大邊在 1280px 以內，兼顧日文漢字辨識清晰度與圖片 Token 成本
     let max_dim = w.max(h) as u32;
@@ -242,10 +240,7 @@ fn call_gemini_api(api_key: &str, model: &str, payload: &Value) -> Result<String
             .send_string(&body)
         {
             Ok(resp) => {
-                resp_text = Some(
-                    resp.into_string()
-                        .map_err(|e| format!("讀取 API 回應失敗: {}", e))?,
-                );
+                resp_text = Some(resp.into_string().map_err(|e| format!("讀取 API 回應失敗: {}", e))?);
                 break;
             }
             Err(ureq::Error::Status(503, _)) => {
@@ -284,8 +279,7 @@ fn call_gemini_api(api_key: &str, model: &str, payload: &Value) -> Result<String
         }
     };
 
-    let parsed: Value =
-        serde_json::from_str(&resp_text).map_err(|e| format!("解析 API 回應失敗: {}", e))?;
+    let parsed: Value = serde_json::from_str(&resp_text).map_err(|e| format!("解析 API 回應失敗: {}", e))?;
 
     #[cfg(debug_assertions)]
     if let Some(usage) = parsed.get("usageMetadata") {
