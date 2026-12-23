@@ -749,7 +749,11 @@ unsafe extern "system" fn init_worker_thread(_param: *mut c_void) -> u32 {
         };
 
         let orig = unsafe {
-            SetWindowLongA(hwnd, GWL_WNDPROC, hooked_wnd_proc as usize as i32)
+            SetWindowLongA(
+                hwnd,
+                GWL_WNDPROC,
+                hooked_wnd_proc as *const () as usize as i32,
+            )
         };
         ORIG_WND_PROC.store(orig as usize as *mut c_void, Ordering::Relaxed);
         log_line(&format!(
