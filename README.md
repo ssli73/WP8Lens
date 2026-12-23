@@ -91,7 +91,7 @@ lockWindow=0
 
 ### 編譯指令
 ```powershell
-git clone https://github.com/你的GitHub帳號/WP8Lens.git
+git clone https://github.com/ssli73/WP8Lens.git
 cd WP8Lens
 cargo build --release
 ```
