@@ -1,5 +1,5 @@
 use crate::wp8_breeding::{OverallGrade, PairEval, evaluate_pair_full};
-use crate::wp8_data::{HorseCategory, HorseRow, Wp8Snapshot, area_label_zh, farm_label_zh, is_player_farm};
+use crate::wp8_data::{HorseCategory, HorseRow, Wp8Snapshot, area_label_zh, farm_label_zh, is_player_farm, turf_label_zh};
 use eframe::egui;
 use ini::Ini;
 use std::collections::{HashMap, HashSet};
@@ -721,19 +721,28 @@ impl Cycle8Ui {
                             HorseCategory::Child => format!("[幼] {}", dam.name),
                             HorseCategory::Sire => dam.name.clone(),
                         };
-                        let resp = ui
-                            .selectable_label(is_sel, disp_name)
-                            .on_hover_text("左鍵選取明細｜右鍵複製「馬名 / 子系統 / 父系統 / 牝系」貼入 Excel");
+                        let resp = ui.selectable_label(is_sel, disp_name).on_hover_text(
+                            "左鍵選取明細｜右鍵複製「馬名 / 子系統 / 父系統 / 牝系 / 齡 / 性 / 適距 / 場地」貼入 Excel",
+                        );
                         if resp.clicked() {
                             *selected_dam_key = Some(key);
                             selected = Some((dam, ev.clone()));
                         }
                         if resp.secondary_clicked() {
+                            let (d_min, d_max) = dam.abl.distance_range();
                             copied = Some((
                                 dam.name.clone(),
                                 format!(
-                                    "{}\t{}\t{}\t{}",
-                                    dam.name, dam.family_line_name, dam.parent_line_name, dam.mare_line_name
+                                    "{}\t{}\t{}\t{}\t{}\t{}\t{}~{}\t{}",
+                                    dam.name,
+                                    dam.family_line_name,
+                                    dam.parent_line_name,
+                                    dam.mare_line_name,
+                                    dam.age,
+                                    dam.gender_zh,
+                                    d_min,
+                                    d_max,
+                                    turf_label_zh(dam.abl.babatekisei),
                                 ),
                             ));
                         }
@@ -1388,7 +1397,10 @@ impl Cycle8Ui {
     fn record_copy(&mut self, ctx: &egui::Context, name: &str, tsv: String) {
         let now = ctx.input(|i| i.time);
         ctx.output_mut(|o| o.copied_text = tsv);
-        self.copy_feedback = Some((format!("已複製【{}】（馬名 / 子系統 / 父系統 / 牝系）", name), now + 3.0));
+        self.copy_feedback = Some((
+            format!("已複製【{}】（馬名 / 子系統 / 父系統 / 牝系 / 齡 / 性 / 適距 / 場地）", name),
+            now + 3.0,
+        ));
         ctx.request_repaint();
     }
 
@@ -2432,15 +2444,24 @@ impl Cycle8Ui {
                                         ch.name.clone()
                                     };
                                     let is_next_sel = self.next_sires[slot].as_ref().is_some_and(|sr| sr.matches_row(ch));
-                                    let name_resp = ui
-                                        .selectable_label(is_next_sel, disp_name)
-                                        .on_hover_text("右鍵複製「馬名 / 子系統 / 父系統 / 牝系」貼入 Excel");
+                                    let name_resp = ui.selectable_label(is_next_sel, disp_name).on_hover_text(
+                                        "右鍵複製「馬名 / 子系統 / 父系統 / 牝系 / 齡 / 性 / 適距 / 場地」貼入 Excel",
+                                    );
                                     if name_resp.secondary_clicked() {
+                                        let (d_min, d_max) = ch.abl.distance_range();
                                         copied_notice = Some((
                                             ch.name.clone(),
                                             format!(
-                                                "{}\t{}\t{}\t{}",
-                                                ch.name, ch.family_line_name, ch.parent_line_name, ch.mare_line_name
+                                                "{}\t{}\t{}\t{}\t{}\t{}\t{}~{}\t{}",
+                                                ch.name,
+                                                ch.family_line_name,
+                                                ch.parent_line_name,
+                                                ch.mare_line_name,
+                                                ch.age,
+                                                ch.gender_zh,
+                                                d_min,
+                                                d_max,
+                                                turf_label_zh(ch.abl.babatekisei),
                                             ),
                                         ));
                                     }

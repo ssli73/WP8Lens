@@ -1200,6 +1200,79 @@ pub const SUMMIT_USA: &[RaceSpec] = &[
 ];
 
 // ============================================================================
+// Dream Match（ドリームマッチ）5 大場地分類
+// ============================================================================
+#[derive(Clone, Copy)]
+pub struct DreamMatchCategory {
+    pub name: &'static str,
+    pub label_zh: &'static str,
+    pub surface: TrackSurface,
+    pub distances: &'static [u32],
+    pub default_distances: &'static [u32],
+    pub strategy_tip: &'static str,
+}
+
+impl DreamMatchCategory {
+    pub fn range_label(&self, only_default: bool) -> String {
+        let list = if only_default {
+            self.default_distances
+        } else {
+            self.distances
+        };
+        let min_d = list.first().copied().unwrap_or(0);
+        let max_d = list.last().copied().unwrap_or(0);
+        if min_d == max_d {
+            format!("{}{}m", self.surface.label(), min_d)
+        } else {
+            format!("{}{}~{}m", self.surface.label(), min_d, max_d)
+        }
+    }
+}
+
+pub const DREAM_MATCH_CATEGORIES: &[DreamMatchCategory] = &[
+    DreamMatchCategory {
+        name: "エクステンデット",
+        label_zh: "長距離",
+        surface: TrackSurface::Turf,
+        distances: &[2500, 3000, 3200, 3400, 3600, 4000],
+        default_distances: &[2500, 3000, 3200],
+        strategy_tip: "Rank6必勝法：京都芝3000m(對手ヒシアマゾン) 或 中山芝2500m(對手Giant's Causeway)",
+    },
+    DreamMatchCategory {
+        name: "クラシック",
+        label_zh: "中距離",
+        surface: TrackSurface::Turf,
+        distances: &[2000, 2200, 2400],
+        default_distances: &[2000, 2200, 2400],
+        strategy_tip: "Rank6必勝法：東京芝2400m(對手Giant's Causeway)",
+    },
+    DreamMatchCategory {
+        name: "マイル",
+        label_zh: "一哩",
+        surface: TrackSurface::Turf,
+        distances: &[1600, 1800],
+        default_distances: &[1600],
+        strategy_tip: "Rank6必勝法：阪神芝1600m(對手Dayjur)",
+    },
+    DreamMatchCategory {
+        name: "スプリント",
+        label_zh: "短距離",
+        surface: TrackSurface::Turf,
+        distances: &[1000, 1200, 1300, 1400],
+        default_distances: &[1200],
+        strategy_tip: "Rank6必勝法：無距離陷阱（對手可選速度較低的 Machiavellian）",
+    },
+    DreamMatchCategory {
+        name: "ダート",
+        label_zh: "泥地",
+        surface: TrackSurface::Dirt,
+        distances: &[1200, 1600, 1800, 1900, 2000, 2100],
+        default_distances: &[1200, 1600, 1800, 2000],
+        strategy_tip: "Rank6必勝法：大井ダ2000m(對手Secret Circle)",
+    },
+];
+
+// ============================================================================
 // 馬匹適性判斷邏輯（距離適性 ±200m + 場地性質 + 性別 + 年齡）
 // ============================================================================
 
@@ -1271,6 +1344,47 @@ pub fn matches_series(h: &HorseRow, series: &SeriesSpec, race_idx: Option<usize>
             return false;
         }
         series.races.iter().all(|r| matches_race(h, r, filter_gender, filter_age))
+    }
+}
+
+/// 判斷馬匹是否適合參加指定的 Dream Match 分類（或該分類中的特定距離）
+pub fn matches_dream_match(
+    h: &HorseRow,
+    cat: &DreamMatchCategory,
+    selected_dist: Option<u32>,
+    only_default_courses: bool,
+    allow_margin_200: bool,
+) -> bool {
+    if !surface_matches(h.abl.babatekisei, cat.surface) {
+        return false;
+    }
+    let (d_min, d_max) = h.abl.distance_range();
+    let eff_min = if allow_margin_200 { d_min.saturating_sub(200) } else { d_min };
+    let eff_max = if allow_margin_200 { d_max + 200 } else { d_max };
+
+    if let Some(dist) = selected_dist {
+        dist >= eff_min && dist <= eff_max
+    } else {
+        let dists = if only_default_courses {
+            cat.default_distances
+        } else {
+            cat.distances
+        };
+        dists.iter().any(|&d| d >= eff_min && d <= eff_max)
+    }
+}
+
+/// 依指定 Dream Match 分類與距離組裝賽事規格（供預估勝率比對用）
+pub fn dream_match_race_spec(cat: &DreamMatchCategory, dist: u32) -> RaceSpec {
+    RaceSpec {
+        name: cat.name,
+        week: "12月4週",
+        min_dist: dist,
+        max_dist: dist,
+        surface: cat.surface,
+        gender: GenderLimit::Any,
+        age: AgeLimit::Age3Plus,
+        is_random_range: false,
     }
 }
 

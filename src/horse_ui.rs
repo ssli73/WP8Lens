@@ -10,8 +10,9 @@ use crate::wp8_data::{
 };
 use crate::wp8_mem::GameVersion;
 use crate::wp8_races::{
-    HorseWinEstimate, RaceCpuPool, SERIES_LIST, SUMMIT_EUROPE, SUMMIT_USA, SeriesGroup, build_race_cpu_pool,
-    estimate_horse_win_rate, matches_race, matches_series, series_host_area,
+    DREAM_MATCH_CATEGORIES, HorseWinEstimate, RaceCpuPool, SERIES_LIST, SUMMIT_EUROPE, SUMMIT_USA, SeriesGroup,
+    build_race_cpu_pool, dream_match_race_spec, estimate_horse_win_rate, matches_dream_match, matches_race, matches_series,
+    series_host_area,
 };
 use eframe::egui;
 use std::cmp::Ordering;
@@ -190,6 +191,7 @@ enum RaceFilterMode {
     None,
     Series,
     Summit,
+    DreamMatch,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -248,7 +250,13 @@ pub struct HorseViewerUi {
     filter_race_gender: bool,
     filter_race_age: bool,
     filter_cpu_same_region: bool,
-    win_pool_cache_key: Option<(u64, u8, usize, Option<usize>, u8, usize, bool, bool, bool)>,
+    selected_dm_idx: usize,
+    selected_dm_dist: Option<u32>,
+    dm_exclude_won: bool,
+    dm_exclude_gelding: bool,
+    dm_only_default_courses: bool,
+    dm_allow_dist_margin: bool,
+    win_pool_cache_key: Option<(u64, u8, usize, Option<usize>, u8, usize, usize, Option<u32>, bool, bool, bool)>,
     win_pool_cache: Vec<RaceCpuPool>,
 
     // 配種模擬（一對多全場爆發力排行）
@@ -310,6 +318,12 @@ impl Default for HorseViewerUi {
             filter_race_gender: true,
             filter_race_age: true,
             filter_cpu_same_region: true,
+            selected_dm_idx: 0,
+            selected_dm_dist: None,
+            dm_exclude_won: true,
+            dm_exclude_gelding: true,
+            dm_only_default_courses: false,
+            dm_allow_dist_margin: false,
             win_pool_cache_key: None,
             win_pool_cache: Vec::new(),
             breeding_base: None,
@@ -425,6 +439,26 @@ impl HorseViewerUi {
                     RaceFilterMode::None
                 } else {
                     RaceFilterMode::Summit
+                };
+            }
+
+            let dm_active = self.breeding_base.is_none() && self.race_filter_mode == RaceFilterMode::DreamMatch;
+            let btn_dm =
+                egui::Button::new(egui::RichText::new("Dream Match").color(egui::Color32::WHITE).strong()).fill(if dm_active {
+                    egui::Color32::from_rgb(195, 70, 95)
+                } else {
+                    egui::Color32::from_rgb(70, 70, 78)
+                });
+            if ui
+                .add(btn_dm)
+                .on_hover_text("依 Dream Match 5 個場地篩選適跑馬匹，並預設排除已奪 DM 冠馬（刷配種爆發力 +3）")
+                .clicked()
+            {
+                self.close_breeding_sim();
+                self.race_filter_mode = if dm_active {
+                    RaceFilterMode::None
+                } else {
+                    RaceFilterMode::DreamMatch
                 };
             }
 
@@ -756,6 +790,97 @@ impl HorseViewerUi {
                         });
                     });
             }
+            RaceFilterMode::DreamMatch => {
+                egui::Frame::group(ui.style())
+                    .fill(egui::Color32::from_rgba_unmultiplied(54, 24, 34, 165))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                egui::RichText::new("Dream Match（5 場地）：")
+                                    .color(egui::Color32::from_rgb(255, 175, 185))
+                                    .strong(),
+                            );
+                            for (idx, cat) in DREAM_MATCH_CATEGORIES.iter().enumerate() {
+                                let lbl = format!(
+                                    "{}・{} ({})",
+                                    cat.name,
+                                    cat.label_zh,
+                                    cat.range_label(self.dm_only_default_courses)
+                                );
+                                if ui
+                                    .selectable_label(self.selected_dm_idx == idx, lbl)
+                                    .on_hover_text(cat.strategy_tip)
+                                    .clicked()
+                                {
+                                    self.selected_dm_idx = idx;
+                                    self.selected_dm_dist = None;
+                                }
+                            }
+                            ui.separator();
+                            if ui.button("關閉篩選").clicked() {
+                                self.race_filter_mode = RaceFilterMode::None;
+                            }
+                        });
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut self.dm_exclude_won, "排除已贏過 DM")
+                                .on_hover_text("自動排除已取得 Dream Match 冠軍的馬匹（刷配種爆發力 +3 用）");
+                            ui.checkbox(&mut self.dm_exclude_gelding, "排除騸馬")
+                                .on_hover_text("騸馬（閹馬）無法配種，勾選後自動隱藏");
+                            if ui
+                                .checkbox(&mut self.dm_only_default_courses, "僅限初始場地")
+                                .on_hover_text("只比對遊戲一開始即開放的場地距離，不含需累積勝場才解鎖的距離")
+                                .changed()
+                            {
+                                if self.dm_only_default_courses {
+                                    if let (Some(cat), Some(d)) =
+                                        (DREAM_MATCH_CATEGORIES.get(self.selected_dm_idx), self.selected_dm_dist)
+                                    {
+                                        if !cat.default_distances.contains(&d) {
+                                            self.selected_dm_dist = None;
+                                        }
+                                    }
+                                }
+                            }
+                            ui.checkbox(&mut self.dm_allow_dist_margin, "適距容許 ±200m")
+                                .on_hover_text("未勾選時僅顯示「純最適距離」內的馬匹；勾選後放寬至 ±200m");
+                            if self.selected_dm_dist.is_some() && ui.button("按勝率排序").clicked() {
+                                self.sort_key_1 = SortKey::WinRate;
+                                self.sort_desc_1 = true;
+                            }
+                        });
+
+                        if let Some(cat) = DREAM_MATCH_CATEGORIES.get(self.selected_dm_idx) {
+                            let dists = if self.dm_only_default_courses {
+                                cat.default_distances
+                            } else {
+                                cat.distances
+                            };
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.selectable_label(self.selected_dm_dist.is_none(), "任一可選距離").clicked() {
+                                    self.selected_dm_dist = None;
+                                }
+                                for &d in dists {
+                                    if ui
+                                        .selectable_label(
+                                            self.selected_dm_dist == Some(d),
+                                            format!("{}{}m", cat.surface.label(), d),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.selected_dm_dist = Some(d);
+                                    }
+                                }
+                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new(cat.strategy_tip)
+                                        .size(13.5)
+                                        .color(egui::Color32::from_rgb(255, 225, 145)),
+                                );
+                            });
+                        }
+                    });
+            }
             RaceFilterMode::None => {}
         }
 
@@ -768,6 +893,8 @@ impl HorseViewerUi {
                 self.selected_series_race_idx,
                 self.summit_region as u8,
                 self.selected_summit_race_idx,
+                self.selected_dm_idx,
+                self.selected_dm_dist,
                 self.filter_race_gender,
                 self.filter_race_age,
                 self.filter_cpu_same_region,
@@ -823,6 +950,14 @@ impl HorseViewerUi {
                                     self.filter_race_gender,
                                     self.filter_race_age,
                                 ));
+                            }
+                        }
+                        RaceFilterMode::DreamMatch => {
+                            if let (Some(cat), Some(dist)) =
+                                (DREAM_MATCH_CATEGORIES.get(self.selected_dm_idx), self.selected_dm_dist)
+                            {
+                                let race = dream_match_race_spec(cat, dist);
+                                v.push(build_race_cpu_pool(&snap.race_horses, &race, None, None, false, false));
                             }
                         }
                         RaceFilterMode::None => {}
@@ -945,6 +1080,25 @@ impl HorseViewerUi {
                             }
                         }
                     }
+                    RaceFilterMode::DreamMatch => {
+                        if self.dm_exclude_won && h.is_dmatch_winner {
+                            continue;
+                        }
+                        if self.dm_exclude_gelding && h.gender_zh == "騸" {
+                            continue;
+                        }
+                        if let Some(cat) = DREAM_MATCH_CATEGORIES.get(self.selected_dm_idx) {
+                            if !matches_dream_match(
+                                h,
+                                cat,
+                                self.selected_dm_dist,
+                                self.dm_only_default_courses,
+                                self.dm_allow_dist_margin,
+                            ) {
+                                continue;
+                            }
+                        }
+                    }
                     RaceFilterMode::None => {}
                 }
 
@@ -996,6 +1150,34 @@ impl HorseViewerUi {
                     rows.len(),
                     cpu_cnt_max
                 )
+            }
+            RaceFilterMode::DreamMatch => {
+                let dm_desc = DREAM_MATCH_CATEGORIES
+                    .get(self.selected_dm_idx)
+                    .map(|cat| match self.selected_dm_dist {
+                        Some(d) => format!("{}・{}{}m", cat.name, cat.surface.label(), d),
+                        None => format!("{}({})", cat.name, cat.range_label(self.dm_only_default_courses)),
+                    })
+                    .unwrap_or_default();
+                let excl_tag = if self.dm_exclude_won { "・已排除DM冠馬" } else { "" };
+                if self.selected_dm_dist.is_some() && cpu_cnt_max > 0 {
+                    format!(
+                        "{} ｜ 篩選【Dream Match・{}】符合 {} 頭{} ｜ 對比電腦馬 {} 頭",
+                        self.status,
+                        dm_desc,
+                        rows.len(),
+                        excl_tag,
+                        cpu_cnt_max
+                    )
+                } else {
+                    format!(
+                        "{} ｜ 篩選【Dream Match・{}】符合 {} 頭{}",
+                        self.status,
+                        dm_desc,
+                        rows.len(),
+                        excl_tag
+                    )
+                }
             }
             RaceFilterMode::Summit => {
                 let summit_races = match self.summit_region {
@@ -1590,7 +1772,7 @@ impl HorseViewerUi {
 
                                 fixed_cell(ui, W_NAME, row_h, |ui| {
                                     let name_resp = ui.selectable_label(is_sel, name_txt).on_hover_text(format!(
-                                        "{}\n左鍵選取｜右鍵複製「馬名 / 子系統 / 父系統 / 牝系」貼入 Excel",
+                                        "{}\n左鍵選取｜右鍵複製「馬名 / 子系統 / 父系統 / 牝系 / 齡 / 性 / 適距 / 場地」貼入 Excel",
                                         h.name
                                     ));
                                     if name_resp.clicked() {
@@ -1598,9 +1780,18 @@ impl HorseViewerUi {
                                         ctx.request_repaint();
                                     }
                                     if name_resp.secondary_clicked() {
+                                        let (d_min, d_max) = h.abl.distance_range();
                                         let tsv = format!(
-                                            "{}\t{}\t{}\t{}",
-                                            h.name, h.family_line_name, h.parent_line_name, h.mare_line_name
+                                            "{}\t{}\t{}\t{}\t{}\t{}\t{}~{}\t{}",
+                                            h.name,
+                                            h.family_line_name,
+                                            h.parent_line_name,
+                                            h.mare_line_name,
+                                            h.age,
+                                            h.gender_zh,
+                                            d_min,
+                                            d_max,
+                                            turf_label_zh(h.abl.babatekisei),
                                         );
                                         copied_notice = Some((h.name.clone(), tsv));
                                     }
@@ -1812,7 +2003,10 @@ impl HorseViewerUi {
         if let Some((horse_name, tsv)) = copied_notice {
             ctx.output_mut(|o| o.copied_text = tsv);
             self.copy_feedback = Some((
-                format!("已複製【{}】（馬名 / 子系統 / 父系統 / 牝系）", horse_name),
+                format!(
+                    "已複製【{}】（馬名 / 子系統 / 父系統 / 牝系 / 齡 / 性 / 適距 / 場地）",
+                    horse_name
+                ),
                 now + 3.0,
             ));
             ctx.request_repaint();
