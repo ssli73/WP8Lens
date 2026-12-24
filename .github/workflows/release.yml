@@ -1,0 +1,78 @@
+name: Release WP8Lens
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (64-bit + 32-bit x86)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            ime_proxy -> ime_proxy/target
+
+      - name: Read version from Cargo.toml
+        id: meta
+        shell: pwsh
+        run: |
+          $match = Select-String -Path "Cargo.toml" -Pattern '^\s*version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $match) { throw "無法從 Cargo.toml 讀取 version" }
+          $ver = "v$($match.Matches[0].Groups[1].Value)"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "ver=$ver"
+          Write-Host "Detected Cargo.toml version: $ver"
+
+      - name: Build WP8Lens.exe
+        shell: pwsh
+        run: cargo build --release
+
+      - name: Build 32-bit XINPUT1_3.dll
+        shell: pwsh
+        run: cargo build --manifest-path ime_proxy\Cargo.toml --release --target i686-pc-windows-msvc
+
+      - name: Package release ZIP
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.ver }}"
+          $stage = "target\release_stage"
+          $zip = "target\WP8Lens_$ver.zip"
+
+          Remove-Item $stage, $zip -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path "$stage\ime_proxy" -Force | Out-Null
+
+          Copy-Item "target\release\WP8Lens.exe" "$stage\"
+          Copy-Item "ime_proxy\target\i686-pc-windows-msvc\release\XINPUT1_3.dll" "$stage\ime_proxy\"
+          Copy-Item "README.md" "$stage\"
+
+          Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
+          Remove-Item $stage -Recurse -Force
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "WP8Lens ${{ steps.meta.outputs.ver }}"
+          generate_release_notes: true
+          files: |
+            target/WP8Lens_${{ steps.meta.outputs.ver }}.zip
+          body: |
+            ## 下載與安裝
+
+            1. 下載下方附件 `WP8Lens_${{ steps.meta.outputs.ver }}.zip` 並解壓縮。
+            2. 啟動《Winning Post 8 2018》並載入存檔後，執行 `WP8Lens.exe`（若需修改馬匹狀態，請以系統管理員身分執行）。
+            3. **免轉語系日文輸入補丁（選用）**：將壓縮檔內的 `ime_proxy\XINPUT1_3.dll` 複製到遊戲主程式 `WP8_2018.exe` 同層資料夾即可直接輸入日文。
