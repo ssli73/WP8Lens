@@ -1,6 +1,6 @@
 [package]
 name = "WP8Lens"
-version = "0.1.9"
+version = "1.0.0"
 edition = "2024"
 
 [dependencies]

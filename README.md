@@ -91,11 +91,19 @@ lockWindow=0
 
 ### 編譯指令
 ```powershell
-git clone [https://github.com/](https://github.com/)<你的帳號>/WP8Lens.git
+git clone https://github.com/ssli73/WP8Lens.git
 cd WP8Lens
 cargo build --release
 ```
 編譯完成的執行檔位於 `target/release/WP8Lens.exe`。
+
+### 編譯免轉語系日文輸入補丁（32 位元）
+```powershell
+rustup target add i686-pc-windows-msvc
+cd ime_proxy
+cargo build --release --target i686-pc-windows-msvc
+```
+編譯完成的 DLL 位於 `ime_proxy/target/i686-pc-windows-msvc/release/XINPUT1_3.dll`，複製到 `WP8_2018.exe` 所在資料夾即可使用。
 
 ---
 

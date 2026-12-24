@@ -1,0 +1,14 @@
+[package]
+name = "wp8_ime_proxy"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "XINPUT1_3"
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true
